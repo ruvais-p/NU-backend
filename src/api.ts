@@ -1,0 +1,92 @@
+import {catalogueChoices,seatChoice} from './choices.ts';
+import {adminApi} from './admin.ts';
+import { ApiError } from './auth.ts';
+import {matches,groups,topBrands,otherBrands,years,distances,transmissions,guides} from './inventory.ts';
+import type { IncomingMessage,ServerResponse } from 'node:http';
+
+export function createApi(store,auth) {
+ const admin=adminApi(store);
+ const media=(car)=>({...car,imageUrl:(process.env.PUBLIC_WEB_ORIGIN||'http://localhost:3000').replace(/\/$/,'')+'/assets/images/test_car.avif'});
+ return async function dispatch(method:string,url:URL,headers:Headers,body:Record<string,unknown>,ip:string) {
+   const path=url.pathname, params=url.searchParams;
+   if(path.startsWith('/api/v1/admin/'))return admin(method,path.slice(14),headers,body,ip);
+   if(!path.startsWith('/api/v1/'))throw new ApiError(404,'Route not found.');
+   if(method==='GET'&&path==='/api/v1/vehicles'){
+     for(const k of ['minPrice','maxPrice','year','maxKm','page','limit']){
+       if(params.has(k)&&(!/^\d+$/.test(params.get(k)!)||!Number.isSafeInteger(Number(params.get(k)))))throw new ApiError(400,'Invalid '+k);
+     }
+     const page=Number(params.get('page')||1),limit=Number(params.get('limit')||24);
+     if(page<1||limit<1||limit>100||Number(params.get('minPrice')||0)>Number(params.get('maxPrice')||Infinity))throw new ApiError(400,'Invalid range.');
+     const settings=catalogueChoices(store.db);
+     const items=(await store.list(params.get('q')||'')).filter(c=>matches(c,params,settings.owner.find(v=>parseInt(v)===c.owner),seatChoice(c.seats,settings.seats)));
+     const order=params.get('sort')||'';
+     const sorters={'price-asc':(a,b)=>a.price-b.price,'price-desc':(a,b)=>b.price-a.price,km:(a,b)=>a.km-b.km,year:(a,b)=>b.year-a.year};
+     if(order&&!Object.hasOwn(sorters,order))throw new ApiError(400,'Invalid sort order.');
+     if(order)items.sort((a,b)=>sorters[order](a,b)||a.id.localeCompare(b.id));
+     return {items:items.slice((page-1)*limit,page*limit).map(c=>({...media(c),...Object.fromEntries(['originalPrice','hub','token','reasons','assured'].filter(k=>store.detail(c.id)[k]!==undefined).map(k=>[k,store.detail(c.id)[k]]))})),total:items.length,page,limit};
+   }
+   if(method==='GET'&&path==='/api/v1/vehicle-filters'){
+     const cars=await store.list('');
+     const settings=catalogueChoices(store.db);
+     return {groups:Object.fromEntries(Object.entries(groups).map(([k,[label]])=>[k,[label,settings[k]]])),topBrands:settings.topBrands,otherBrands:settings.otherBrands,years,distances,transmissions:settings.transmissions,guides,
+       maxPrice:Math.ceil(Math.max(0,...cars.map(c=>c.price))/100000)*100000,
+       models:settings.models};
+   }
+   const detail=path.match(/^\/api\/v1\/vehicles\/([\w-]+)$/);
+   if(method==='GET'&&detail){const c=await store.get(detail[1]);if(!c)throw new ApiError(404,'Vehicle not found.');return {...media(c),detail:await store.detail(c.id),similar:(await store.list('')).filter(other=>other.id!==c.id&&other.bodyType===c.bodyType).sort((a,b)=>Math.abs(a.price-c.price)-Math.abs(b.price-c.price)).slice(0,3).map(media)};}
+   const enquiry=path.match(/^\/api\/v1\/vehicles\/([\w-]+)\/enquiries$/);
+   if(method==='POST'&&enquiry){
+     const car=await store.get(enquiry[1]);
+     if(!car)throw new ApiError(404,'Vehicle not found.');
+     if(typeof body.phone!=='string'||!/^\d{10}$/.test(body.phone)||!['Booking','Test drive','Loan eligibility'].includes(String(body.kind)))throw new ApiError(400,'Enter a valid request and 10-digit mobile number.');
+     if(body.kind!=='Loan eligibility'&&car.status!=='In stock')throw new ApiError(409,'Car unavailable.');
+     await store.enquire(car.id,body.kind,body.phone);
+     return {received:true};
+   }
+   if(method==='POST'&&path==='/api/v1/auth/otp/request'){auth.request(body.phone,ip);return {sent:true};}
+   if(method==='POST'&&path==='/api/v1/auth/otp/verify'){
+     const session=auth.verify(body.phone,body.code);
+     store.leads.verified(auth.requireUser(session.token));
+     return session;
+   }
+   if(path==='/api/v1/me/wishlist'||path.startsWith('/api/v1/me/wishlist/')){
+     const cookie=headers.get('cookie')?.split(';').map(v=>v.trim()).find(v=>v.startsWith('nu_session='))?.slice(11);
+     const credential=headers.get('authorization')?.replace(/^Bearer /,'')||cookie||'';
+     if(method==='GET'&&path==='/api/v1/me/wishlist'){
+       if(!credential)return {items:[]};
+       const phone=auth.requireUser(credential);
+       return {items:(await store.saved(phone)).map(media)};
+     }
+     const phone=auth.requireUser(credential);
+     const id=path.match(/^\/api\/v1\/me\/wishlist\/([\w-]+)$/)?.[1];
+     if(id&&(method==='PUT'||method==='DELETE')){
+       if(!await store.get(id))throw new ApiError(404,'Vehicle not found.');
+       await store.setSaved(phone,id,method==='PUT');return {id,saved:method==='PUT'};
+     }
+   }
+   throw new ApiError(404,'Route not found.');
+ };
+}
+export function httpHandler(dispatch){
+ return async(req:IncomingMessage,res:ServerResponse)=>{
+  res.setHeader('Content-Type','application/json');
+  res.setHeader('Cache-Control','no-store');
+  try{
+   const chunks=[];let size=0;
+   for await(const chunk of req){size+=chunk.length;if(size>(req.url?.startsWith('/api/v1/admin/vehicles')?262144:8192))throw new ApiError(413,'Request too large.');chunks.push(chunk);}
+   let body={};
+   if(size){try{body=JSON.parse(Buffer.concat(chunks).toString());}catch{throw new ApiError(400,'Invalid JSON.');}}
+   if(!body||typeof body!=='object'||Array.isArray(body))throw new ApiError(400,'Invalid request body.');
+   const url=new URL(req.url||'/','http://localhost');
+   const data=await dispatch(req.method||'GET',url,new Headers(req.headers as Record<string,string>),body,req.socket.remoteAddress||'local');
+   if(url.pathname==='/api/v1/auth/otp/verify'&&data.token){
+     res.setHeader('Set-Cookie','nu_session='+data.token+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+data.expiresIn+(process.env.NODE_ENV==='production'?'; Secure':''));
+   }
+   if(data.adminCookie!==undefined){
+     res.setHeader('Set-Cookie','nu_admin='+data.adminCookie+'; HttpOnly; SameSite=Strict; Path=/api/v1/admin; Max-Age='+(data.adminCookie?28800:0)+(process.env.NODE_ENV==='production'?'; Secure':''));
+     delete data.adminCookie;
+   }
+   res.end(JSON.stringify(data));
+  }catch(e){res.statusCode=e instanceof ApiError?e.status:500;if(res.statusCode===500)console.error(e);res.end(JSON.stringify({message:res.statusCode===500?'API unavailable.':e.message}));}
+ };
+}

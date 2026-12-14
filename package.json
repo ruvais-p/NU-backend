@@ -1,0 +1,17 @@
+{
+  "name": "nu-catalogue-api",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node --watch src/demo.ts",
+    "start:demo": "node dist/demo.js",
+    "db:setup": "prisma generate && prisma migrate deploy && node dist/seed.js",
+    "test": "node --test tests/*.test.mjs",
+    "start": "node dist/demo.js"
+  },
+  "dependencies": {}
+}

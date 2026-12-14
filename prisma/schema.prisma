@@ -1,0 +1,35 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+model Vehicle {
+  id String @id
+  record Json
+  saves WishlistEntry[]
+  detail VehicleDetail?
+  enquiries VehicleEnquiry[]
+}
+model WishlistEntry {
+  phone String
+  vehicleId String
+  vehicle Vehicle @relation(fields: [vehicleId], references: [id])
+  @@id([phone, vehicleId])
+}
+
+model VehicleDetail {
+  vehicleId String @id
+  vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  content Json
+}
+
+model VehicleEnquiry {
+  vehicleId String
+  vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  kind String
+  phone String
+  createdAt DateTime @default(now())
+  @@id([vehicleId, kind, phone])
+}
