@@ -26,7 +26,7 @@ export function dashboardStore(store, access) {
     ).run(new Date().toISOString(), user.id, branchOf(car), car.id, action);
   }
 
-  function report(user) {
+  function report(user, register) {
     const can = (name: string) => user.permissions.includes(name);
     const sales = ["leads", "bids", "enquiries"].some(can);
     const inventory = can("inventory");
@@ -50,14 +50,39 @@ export function dashboardStore(store, access) {
       : [];
     const stock = new Map();
 
-    for (const car of store.list()) {
-      const branchId = branchOf(car);
-
-      if (!inventory || !allowed(user, branchId)) continue;
-      const counts = stock.get(branchId) ?? {};
-      counts[car.status] = (counts[car.status] ?? 0) + 1;
-      stock.set(branchId, counts);
-    }
+    const sheet = new Map();
+    const movements = new Map();
+    if (inventory)
+      register.eachRow(user, (branchId, values, car) => {
+        if (car) {
+          const counts = stock.get(branchId) ?? {};
+          counts[car.status] = (counts[car.status] ?? 0) + 1;
+          stock.set(branchId, counts);
+        }
+        // Return counts only. Customer, employee and financial data stay in the sheet.
+        const groups = sheet.get(branchId) ?? {};
+        for (const key of [
+          "stock",
+          "make",
+          "fuel",
+          "source",
+          "location",
+          "year",
+        ]) {
+          const counts = (groups[key] ??= Object.create(null));
+          const label = values[key] || "Not entered";
+          counts[label] = (counts[label] ?? 0) + 1;
+        }
+        sheet.set(branchId, groups);
+        for (const field of ["physical", "delivery"]) {
+          const day = values[field];
+          if (!day || day < dates[0] || day > dates.at(-1)) continue;
+          const key = JSON.stringify([branchId, day]);
+          const row = movements.get(key) ?? { branchId, day, counts: {} };
+          row.counts[field] = (row.counts[field] ?? 0) + 1;
+          movements.set(key, row);
+        }
+      });
 
     // One saved update counts once in the total even if it includes several milestones.
     function count(at, branchId, staffId, metrics: string[]) {
@@ -131,6 +156,8 @@ export function dashboardStore(store, access) {
       branches: user.branches.map(({ id, name }) => ({ id, name })),
       daily: Array.from(daily.values()),
       stock: Object.fromEntries(stock),
+      sheet: Object.fromEntries(sheet),
+      movements: Array.from(movements.values()),
     };
   }
   return { record, report };

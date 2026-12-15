@@ -24,6 +24,8 @@ export const grants = {
   cancel: "Cancel confirmed bookings",
   deliver: "Complete sales",
   inventory: "View inventory",
+  registerContacts: "Access private inventory contacts and identifiers",
+  registerFinance: "Access inventory costs and sales amounts",
   add: "Add vehicles",
   edit: "Edit vehicle details and media",
   price: "Change selling prices",

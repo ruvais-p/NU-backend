@@ -296,6 +296,8 @@ test("dashboard separates personal and team activity, branches and inventory sna
   });
   assert.equal(crm.daily[0].branchId, "main");
   assert.equal(crm.stock[branch.id], undefined);
+  assert.equal(crm.sheet[branch.id], undefined);
+  assert.deepEqual(crm.movements, []);
   const stock = report(manager);
   assert.deepEqual(stock.staff, []);
   assert.equal(stock.sales, false);

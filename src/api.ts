@@ -19,7 +19,9 @@ export function createApi(store,auth) {
  const admin=adminApi(store);
  const profile=(phone:string)=>({phone,name:store.leads.name(phone)});
  const requestName=(phone:string,value:unknown)=>customerName(value===undefined?store.leads.name(phone):value);
- const media=({branchId,...car})=>({...car,imageUrl:(process.env.PUBLIC_WEB_ORIGIN||'http://localhost:3000').replace(/\/$/,'')+'/assets/images/test_car.avif'});
+ const media=(car)=>({...Object.fromEntries(
+     "id make model variant year price km fuel bodyType gear color rto seats city owner status waitlist family equipment biddingAmount".split(" ").filter(k=>Object.hasOwn(car,k)).map(k=>[k,car[k]])
+   ),imageUrl:(process.env.PUBLIC_WEB_ORIGIN||'http://localhost:3000').replace(/\/$/,'')+'/assets/images/test_car.avif'});
  return async function dispatch(method:string,url:URL,headers:Headers,body:Record<string,unknown>,ip:string) {
    const path=url.pathname, params=url.searchParams;
    if(path.startsWith('/api/v1/admin/'))return admin(method,path.slice(14),headers,body,ip);
@@ -110,12 +112,21 @@ export function httpHandler(dispatch){
   res.setHeader('Cache-Control','no-store');
   try{
    const chunks=[];let size=0;
-   for await(const chunk of req){size+=chunk.length;if(size>(req.url?.startsWith('/api/v1/admin/vehicles')?262144:8192))throw new ApiError(413,'Request too large.');chunks.push(chunk);}
+   for await(const chunk of req){size+=chunk.length;if(size>(req.url==="/api/v1/admin/register"?4194304:req.url?.startsWith('/api/v1/admin/vehicles')?262144:8192))throw new ApiError(413,'Request too large.');chunks.push(chunk);}
    let body={};
    if(size){try{body=JSON.parse(Buffer.concat(chunks).toString());}catch{throw new ApiError(400,'Invalid JSON.');}}
    if(!body||typeof body!=='object'||Array.isArray(body))throw new ApiError(400,'Invalid request body.');
    const url=new URL(req.url||'/','http://localhost');
    const data=await dispatch(req.method||'GET',url,new Headers(req.headers as Record<string,string>),body,req.socket.remoteAddress||'local');
+   if(typeof data.subscribe==='function'){
+     // Only signal a change. Each screen reloads through its authorised endpoint.
+     res.writeHead(200,{'Content-Type':'text/event-stream','X-Accel-Buffering':'no'});
+     res.write(': connected\n\n');
+     const unsubscribe=data.subscribe(()=>res.write('data: changed\n\n'),()=>res.end());
+     const heartbeat=setInterval(()=>res.write(': connected\n\n'),15000);
+     res.on('close',()=>{clearInterval(heartbeat);unsubscribe();});
+     return;
+   }
    if(url.pathname==='/api/v1/auth/otp/verify'&&data.token){
      res.setHeader('Set-Cookie','nu_session='+data.token+'; HttpOnly; SameSite=Lax; Path=/; Max-Age='+data.expiresIn+(process.env.NODE_ENV==='production'?'; Secure':''));
    }

@@ -1,3 +1,5 @@
+import { registerStore } from "./register.ts";
+import { shared } from "./register-fields.ts";
 import { dashboardStore } from "./dashboard.ts";
 import { salesStore } from "./sales.ts";
 import { catalogueChoices, editChoices, validateChoices } from "./choices.ts";
@@ -14,6 +16,19 @@ import { cretaDetail } from "./detail.ts";
 
 function fail(code, message) {
   throw new ApiError(code, message);
+}
+// Keep newer sheet values when an older listing form saves unrelated edits.
+function mergeShared(current, submitted, original) {
+  const merged = { ...submitted };
+  for (const key of shared) {
+    if (submitted[key] === original[key]) merged[key] = current[key];
+    else if (current[key] !== original[key] && current[key] !== submitted[key])
+      fail(
+        409,
+        "Another user changed " + key + ". Reopen the vehicle to review it.",
+      );
+  }
+  return merged;
 }
 function shape(value, sample) {
   if (Array.isArray(sample))
@@ -45,10 +60,15 @@ export function adminApi(store) {
   const db = store.db;
   const access = db && accessStore(db);
   const sales = db && salesStore(store, access);
-  const dashboard = db && dashboardStore(store,access);
+  const dashboard = db && dashboardStore(store, access);
   db?.exec(
     "CREATE TABLE IF NOT EXISTS CatalogueSettings(id INTEGER PRIMARY KEY,content TEXT NOT NULL)",
   );
+  const register = db && registerStore(store, access, dashboard);
+  const listeners = new Set();
+  function notify(branches) {
+    if (branches.size) for (const listener of listeners) listener(branches);
+  }
   return (method, path, headers, body, ip) => {
     const token = (headers.get("cookie") || "").match(
       /(?:^|;\s*)nu_admin=([a-f0-9]+)/,
@@ -66,7 +86,8 @@ export function adminApi(store) {
       access.logout(token);
       return { adminCookie: "" };
     }
-    if (path === "dashboard" && method === "GET") return dashboard.report(user);
+    if (path === "dashboard" && method === "GET")
+      return dashboard.report(user, register);
     if (path === "sales") {
       if (
         !["leads", "bids", "enquiries"].some((k) =>
@@ -83,6 +104,41 @@ export function adminApi(store) {
       (user.admin || user.permissions.includes("inventory"))
     )
       return catalogueChoices(db);
+    if (path === "register/updates" && method === "GET") {
+      requireGrant(user, "inventory");
+      return {
+        subscribe(send, close) {
+          const listener = (branches) => {
+            try {
+              const current = access.session(token);
+              requireGrant(current, "inventory");
+              if ([...branches].some((branch) => allowed(current, branch)))
+                send();
+            } catch {
+              close();
+            }
+          };
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+    }
+    if (path === "register" && ["GET", "PUT"].includes(method)) {
+      requireGrant(user, "inventory");
+      if (method === "PUT") {
+        register.write(user, body.changes);
+        notify(
+          new Set(
+            body.changes
+              .filter(({ values }) =>
+                shared.some((key) => Object.hasOwn(values, key)),
+              )
+              .map(({ branch }) => branch),
+          ),
+        );
+      }
+      return register.read(user);
+    }
     if (!path.startsWith("vehicles")) {
       if (!user.admin) fail(403, "Admin access required.");
       if (path === "directory" && method === "GET") return access.directory();
@@ -123,7 +179,13 @@ export function adminApi(store) {
         )
         .get(id);
     if (id && method === "GET")
-      return { vehicle: store.get(id), detail: store.detail(id) };
+      return {
+        vehicle: previous,
+        detail: store.detail(id),
+        sharedValues: Object.fromEntries(
+          shared.map((key) => [key, previous[key]]),
+        ),
+      };
     if (id && method === "DELETE") {
       requireGrant(user, "remove");
       if (reserved)
@@ -131,8 +193,9 @@ export function adminApi(store) {
       db.exec("BEGIN");
       try {
         db.prepare("DELETE FROM wishlist WHERE vehicle=?").run(id);
+        db.prepare("DELETE FROM Register WHERE id=?").run(id);
         db.prepare("DELETE FROM Vehicle WHERE id=?").run(id);
-        dashboard.record(user,previous,"removed");
+        dashboard.record(user, previous, "removed");
         db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");
@@ -144,7 +207,11 @@ export function adminApi(store) {
       (path === "vehicles" && method === "POST") ||
       (id && method === "PUT")
     ) {
-      const { vehicle: v, detail: d } = body;
+      const { vehicle, detail: d } = body;
+      const v =
+        previous && body.sharedValues && vehicle
+          ? mergeShared(previous, vehicle, body.sharedValues)
+          : vehicle;
       if (
         !shape(v, cars[0]) ||
         !/^[-\w]{1,100}$/.test(v.id) ||
@@ -213,8 +280,9 @@ export function adminApi(store) {
       )
         fail(400, "Check the detail fields and gallery URLs.");
       if (!id && store.get(v.id)) fail(409, "This vehicle ID is in use.");
-      db.exec("BEGIN");
+      db.exec("BEGIN IMMEDIATE");
       try {
+        if (!id) register.publish(user, v, body.registerVersion);
         db.prepare(
           "INSERT INTO Vehicle VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
         ).run(v.id, JSON.stringify(v));
@@ -222,12 +290,14 @@ export function adminApi(store) {
           v.id,
           JSON.stringify(d),
         );
-        dashboard.record(user,v,id?"edited":"added");
+        dashboard.record(user, v, id ? "edited" : "added");
         db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
       }
+      if (shared.some((key) => previous?.[key] !== v[key]))
+        notify(new Set([target]));
       return { id: v.id };
     }
     fail(404, "Route not found.");
