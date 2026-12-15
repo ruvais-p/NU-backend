@@ -38,7 +38,7 @@ export function authService(secret:string, deliver:(phone:string,otp:string)=>vo
   },
   requireUser(token:string){
    const [header,body,sig,...extra]=token.split('.');
-   if(!sig||extra.length)throw new ApiError(401,'Sign in to save cars.');
+   if(!sig||extra.length)throw new ApiError(401,'Sign in to continue.');
    const expected=Buffer.from(sign(header+'.'+body)),actual=Buffer.from(sig);
    if(actual.length!==expected.length||!timingSafeEqual(actual,expected))throw new ApiError(401,'Invalid session.');
    const data=JSON.parse(Buffer.from(body,'base64url').toString());

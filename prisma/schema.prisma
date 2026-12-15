@@ -30,6 +30,7 @@ model VehicleEnquiry {
   vehicle Vehicle @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   kind String
   phone String
+  name String?
   createdAt DateTime @default(now())
   @@id([vehicleId, kind, phone])
 }

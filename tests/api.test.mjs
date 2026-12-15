@@ -130,3 +130,224 @@ test('CRM stages are admin-only and repeat OTP verification preserves the lead',
  assert.equal(rows.length,1);assert.equal(rows[0].status,'Qualified');assert.equal(rows[0].firstVerifiedAt,lead.firstVerifiedAt);
  }finally{if(prior===undefined)delete process.env.ADMIN_RECOVERY_KEY;else process.env.ADMIN_RECOVERY_KEY=prior;}
 });
+
+test('bidding uses verified contacts, checks the displayed offer and keeps its history', async () => {
+  const {request,code}=fixture();
+  const json={'content-type':'application/json'};
+  const previous=process.env.ADMIN_RECOVERY_KEY;
+  process.env.ADMIN_RECOVERY_KEY='bid-fixture';
+  try {
+    await request('POST','/admin/recover',{recovery:'bid-fixture',newUsername:'admin',newPassword:'test-bidding-password'},json);
+    const login=await request('POST','/admin/login',{username:'admin',password:'test-bidding-password'},json);
+    const admin={...json,cookie:login.headers['Set-Cookie'].split(';')[0]};
+    const id='nu-demo-1', edit='/admin/vehicles/'+id, path='/me/bids/'+id;
+    const entry=(await request('GET',edit,null,admin)).data;
+    const save=()=>request('PUT',edit,entry,admin);
+    const bids=async()=>(await request('GET','/admin/bids',null,admin)).data.items;
+    const body={name:'  Test Customer  ',amount:1200000,phone:'9999999999'};
+    assert.equal((await request('POST',path,body,json)).statusCode,401);
+    assert.equal((await request('GET','/me/session')).statusCode,401);
+
+    const phone='9000000888';
+    await request('POST','/auth/otp/request',{phone});
+    const session=await request('POST','/auth/otp/verify',{phone,code:code()});
+    const customer={...json,cookie:session.headers['Set-Cookie'].split(';')[0]};
+    assert.equal((await request('GET','/me/session',null,customer)).data.phone,'+91'+phone);
+    assert.equal((await request('GET','/admin/bids',null,customer)).statusCode,401);
+    assert.equal((await request('POST',path,body,customer)).statusCode,409);
+    for(const invalid of [-1,0,1.5,'100',null]){
+      entry.vehicle.biddingAmount=invalid;
+      assert.equal((await save()).statusCode,400);
+    }
+    entry.vehicle.biddingAmount=body.amount;
+    assert.equal((await save()).statusCode,200);
+    assert.equal((await request('GET','/vehicles')).data.items.find(c=>c.id===id).biddingAmount,body.amount);
+    assert.equal((await request('GET','/vehicles/'+id)).data.biddingAmount,body.amount);
+    assert.equal((await request('POST',path,{...body,name:'  '},customer)).statusCode,400);
+    assert.equal((await request('POST',path,{...body,amount:1},customer)).statusCode,409);
+    assert.deepEqual(await bids(),[]);
+    for(let i=0;i<2;i++) assert.equal((await request('POST',path,body,customer)).statusCode,200);
+    const rows=await bids();
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].phone,'+91'+phone);
+    assert.equal(rows[0].name,'Test Customer');
+    assert.equal((await request('GET','/me/session',null,customer)).data.name,'Test Customer');
+    assert.equal((await request('POST',path,{amount:body.amount},customer)).statusCode,200);
+    assert.equal(rows[0].vehicleId,id);
+    assert.match(rows[0].vehicleTitle,/Hyundai Creta/);
+    assert.equal(rows[0].amount,body.amount);
+    assert.ok(Date.parse(rows[0].createdAt));
+
+    entry.vehicle.biddingAmount=1100000;
+    assert.equal((await save()).statusCode,200);
+    assert.equal((await request('POST',path,body,customer)).statusCode,409);
+    delete entry.vehicle.biddingAmount;
+    assert.equal((await save()).statusCode,200);
+    assert.equal((await request('GET','/vehicles/'+id)).data.biddingAmount,undefined);
+    assert.equal((await request('POST',path,body,customer)).statusCode,409);
+    assert.deepEqual(await bids(),rows);
+  } finally {
+    if(previous===undefined) delete process.env.ADMIN_RECOVERY_KEY;
+    else process.env.ADMIN_RECOVERY_KEY=previous;
+  }
+});
+
+test('demo bidding adds sample offers once and preserves admin changes', async () => {
+  const {seedDemoBids}=await import('../dist/demo-bids.js');
+  const store=demoStore(':memory:');
+  try {
+    seedDemoBids(store);
+    const bids=store.leads.bids().items;
+    assert.equal(bids.length,5);
+    assert.equal(store.list().filter(car=>car.biddingAmount).length,3);
+    for (const bid of bids) {
+      assert.equal(store.get(bid.vehicleId).biddingAmount,bid.amount);
+      assert.match(bid.name,/\(Demo\)$/);
+    }
+    store.db.exec(`UPDATE Vehicle SET record=json_remove(record,'$.biddingAmount') WHERE id='nu-demo-1';
+      UPDATE Vehicle SET record=json_set(record,'$.biddingAmount',925000) WHERE id='nu-demo-4'`);
+    seedDemoBids(store);
+    assert.deepEqual(store.leads.bids().items,bids);
+    assert.equal(store.get('nu-demo-1').biddingAmount,undefined);
+    assert.equal(store.get('nu-demo-4').biddingAmount,925000);
+  } finally {store.db.close();}
+});
+
+test('bookings and test drives use the verified phone and are visible only to admins', async () => {
+  const {request,code}=fixture();
+  const json={'content-type':'application/json'};
+  const previous=process.env.ADMIN_RECOVERY_KEY;
+  process.env.ADMIN_RECOVERY_KEY='enquiry-fixture';
+  try {
+    await request('POST','/admin/recover',{recovery:'enquiry-fixture',newUsername:'admin',newPassword:'test-enquiry-password'},json);
+    const login=await request('POST','/admin/login',{username:'admin',password:'test-enquiry-password'},json);
+    const admin={...json,cookie:login.headers['Set-Cookie'].split(';')[0]};
+    const list=async()=>(await request('GET','/admin/enquiries',null,admin)).data.items;
+    const path='/vehicles/nu-demo-1/enquiries';
+    const phone='9000000222';
+    await request('POST','/auth/otp/request',{phone});
+    const session=await request('POST','/auth/otp/verify',{phone,code:code()});
+    const customer={...json,cookie:session.headers['Set-Cookie'].split(';')[0]};
+    assert.equal((await request('GET','/admin/enquiries',null,customer)).statusCode,401);
+    for (const kind of ['Booking','Test drive']) {
+      const body={kind,name:'  Meera  ',phone:'9999999999'};
+      assert.equal((await request('POST',path,body,json)).statusCode,401);
+      assert.equal((await request('POST',path,{...body,name:' '},customer)).statusCode,400);
+      assert.equal((await request('POST','/vehicles/nu-demo-3/enquiries',body,customer)).statusCode,409);
+      assert.equal((await request('POST',path,body,customer)).statusCode,200);
+      assert.equal((await request('POST',path,body,customer)).statusCode,200);
+    }
+    const rows=await list();
+    assert.deepEqual(rows.map(row=>row.kind).sort(),['Booking','Test drive']);
+    for (const row of rows) {
+      assert.equal(row.name,'Meera');
+      assert.equal(row.phone,'+91'+phone);
+      assert.equal(row.verified,1);
+      assert.equal(row.vehicleId,'nu-demo-1');
+      assert.match(row.vehicleTitle,/Hyundai Creta/);
+      assert.ok(Date.parse(row.createdAt));
+    }
+    assert.equal((await request('GET','/admin/vehicles',null,admin)).data.enquiries,2);
+    assert.equal((await request('POST',path,{kind:'Loan eligibility',phone},json)).statusCode,200);
+    const loan=(await list()).find(row=>row.kind==='Loan eligibility');
+    assert.equal(loan.verified,0);
+    assert.equal(loan.name,null);
+  } finally {
+    if(previous===undefined) delete process.env.ADMIN_RECOVERY_KEY;
+    else process.env.ADMIN_RECOVERY_KEY=previous;
+  }
+});
+
+test('the wishlist distinguishes guests and expired sessions from verified users with no saves', async () => {
+  const {request, code} = fixture();
+  const path = '/me/wishlist';
+  assert.deepEqual((await request('GET', path)).data, {signedIn: false, items: []});
+  assert.equal((await request('GET', path, null, {cookie: 'nu_session=invalid'})).statusCode, 401);
+  const phone = '9000000333';
+  await request('POST', '/auth/otp/request', {phone});
+  const verified = await request('POST', '/auth/otp/verify', {phone, code: code()});
+  const headers = {cookie: verified.headers['Set-Cookie'].split(';')[0]};
+  assert.deepEqual((await request('GET', path, null, headers)).data, {signedIn: true, items: []});
+});
+
+test('only the verified customer can reuse a saved name across requests and fresh sign-ins', async () => {
+  const {request, code} = fixture();
+  async function signIn(phone) {
+    await request('POST', '/auth/otp/request', {phone});
+    const result = await request('POST', '/auth/otp/verify', {phone, code: code()});
+    assert.equal(result.statusCode, 200);
+    return {profile: result.data, headers: {cookie: result.headers['Set-Cookie'].split(';')[0]}};
+  }
+  const phone = '9000000444';
+  const path = '/vehicles/nu-demo-1/enquiries';
+  const first = await signIn(phone);
+  assert.equal(first.profile.name, null);
+  assert.equal((await request('POST', path, {kind: 'Booking'}, first.headers)).statusCode, 400);
+  assert.equal((await request('POST', path, {kind: 'Booking', name: '  Anjali  '}, first.headers)).statusCode, 200);
+  assert.deepEqual((await request('GET', '/me/session', null, first.headers)).data, {phone: '+91' + phone, name: 'Anjali'});
+  const returning = await signIn('+91 ' + phone);
+  assert.equal(returning.profile.name, 'Anjali');
+  assert.equal((await request('POST', path, {kind: 'Test drive'}, returning.headers)).statusCode, 200);
+  const other = await signIn('9000000555');
+  assert.equal(other.profile.name, null);
+  assert.equal((await request('POST', path, {kind: 'Test drive', phone}, other.headers)).statusCode, 400);
+});
+
+test('existing verified leads recover the latest recorded name without changing their CRM stage', async () => {
+  const {leadStore} = await import('../dist/leads.js');
+  const store = demoStore(':memory:');
+  try {
+    const phone = '+919000000666';
+    const car = {...store.get('nu-demo-1'), biddingAmount: 1000000};
+    store.leads.verified(phone);
+    store.leads.update(phone, 'Contacted');
+    store.leads.bid(phone, 'Earlier name', car, '2025-01-01T00:00:00Z');
+    store.enquire(car.id, 'Booking', phone, 'Priya');
+    store.enquire(car.id, 'Loan eligibility', phone, 'Unverified');
+    store.db.exec('ALTER TABLE Lead DROP COLUMN name');
+    const migrated = leadStore(store.db);
+    assert.equal(migrated.name(phone), 'Priya');
+    assert.equal(migrated.list().items[0].status, 'Contacted');
+    migrated.rememberName(phone, 'Priya K');
+    assert.equal(leadStore(store.db).name(phone), 'Priya K');
+  } finally {
+    store.db.close();
+  }
+});
+
+test('the account shows only the signed-in customer’s bookings and current shortlist', async () => {
+  const {request, code} = fixture();
+  async function signIn(phone) {
+    await request('POST', '/auth/otp/request', {phone});
+    const verified = await request('POST', '/auth/otp/verify', {phone, code: code()});
+    return {cookie: verified.headers['Set-Cookie'].split(';')[0]};
+  }
+  const account = headers => request('GET', '/me/account', null, headers);
+  assert.equal((await account()).statusCode, 401);
+  assert.equal((await account({cookie: 'nu_session=invalid'})).statusCode, 401);
+
+  const first = await signIn('9000000777');
+  const second = await signIn('9000000888');
+  const empty = (await account(first)).data;
+  assert.deepEqual(empty.items, []);
+  assert.deepEqual(empty.account.bookings, []);
+  const book = (id, headers) => request('POST', '/vehicles/' + id + '/enquiries', {kind: 'Booking', name: 'Anu'}, headers);
+  await book('nu-demo-1', first);
+  await book('nu-demo-1', first);
+  await book('nu-demo-2', second);
+  await request('POST', '/vehicles/nu-demo-2/enquiries', {kind: 'Test drive'}, first);
+  await request('PUT', '/me/wishlist/nu-demo-2', null, first);
+  await request('PUT', '/me/wishlist/nu-demo-1', null, second);
+
+  const {account: profile, items, signedIn} = (await account(first)).data;
+  assert.equal(signedIn, true);
+  assert.equal(profile.name, 'Anu');
+  assert.deepEqual(profile.bookings.map(row => row.car.id), ['nu-demo-1']);
+  assert.ok(Date.parse(profile.bookings[0].requestedAt));
+  assert.deepEqual(items.map(car => car.id), ['nu-demo-2']);
+  await request('DELETE', '/me/wishlist/nu-demo-2', null, first);
+  assert.deepEqual((await account(first)).data.items, []);
+  const other = (await account(second)).data;
+  assert.deepEqual(other.items.map(car => car.id), ['nu-demo-1']);
+  assert.deepEqual(other.account.bookings.map(row => row.car.id), ['nu-demo-2']);
+});

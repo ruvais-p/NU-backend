@@ -27,7 +27,9 @@ export function catalogueChoices(db) {
   const row = db
     ?.prepare("SELECT content FROM CatalogueSettings WHERE id=1")
     .get();
-  return row ? JSON.parse(row.content) : structuredClone(defaults);
+  const choices = row ? JSON.parse(row.content) : structuredClone(defaults);
+  choices.availability = [...defaults.availability];
+  return choices;
 }
 const fields = {
   fuel: "fuel",

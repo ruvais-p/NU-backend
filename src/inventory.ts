@@ -63,7 +63,7 @@ export const groups: Record<string,[string,string[]]> = {
  fuel:['Fuel type',['Petrol','Diesel','CNG','Electric','Hybrid']], bodyType:['Body type',['Hatchback','Sedan','SUV','MUV']],
  color:['Colour',[...new Set(cars.map(c=>c.color))]], safety:['Safety',safety], feature:['Features',features],
  seats:['Seats',['4 seater','5 seater','6+ seater']],rto:['RTO',[...new Set(cars.map(c=>c.rto))]],owner:['Owner',['1st owner','2nd owner','3rd owner']],
- availability:['Availability',['In stock','Booked','Upcoming','Waitlist open']],city:['City',[...new Set(cars.map(c=>c.city))]]
+ availability:['Availability',['In stock','Booked','Upcoming','Waitlist open','Sold']],city:['City',[...new Set(cars.map(c=>c.city))]]
 };
 export function matches(c:typeof cars[number], p:URLSearchParams,ownerLabel=groups.owner[1][c.owner-1]||"",seatLabel=c.seats<=4?"4 seater":c.seats>=6?"6+ seater":"5 seater") {
  const has = (key:string,...values:string[]) => !p.has(key)||values.some(v=>p.getAll(key).includes(slug(v)));

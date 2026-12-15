@@ -8,6 +8,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node --watch src/demo.ts",
+    "demo:bids": "node src/demo.ts --seed-bids",
     "start:demo": "node dist/demo.js",
     "db:setup": "prisma generate && prisma migrate deploy && node dist/seed.js",
     "test": "node --test tests/*.test.mjs",

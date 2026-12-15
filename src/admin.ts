@@ -1,5 +1,13 @@
-import {catalogueChoices,editChoices,validateChoices} from './choices.ts';
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { dashboardStore } from "./dashboard.ts";
+import { salesStore } from "./sales.ts";
+import { catalogueChoices, editChoices, validateChoices } from "./choices.ts";
+import {
+  accessStore,
+  allowed,
+  branchOf,
+  checkBranch,
+  requireGrant,
+} from "./access.ts";
 import { ApiError } from "./auth.ts";
 import { cars } from "./inventory.ts";
 import { cretaDetail } from "./detail.ts";
@@ -35,29 +43,12 @@ function shape(value, sample) {
 }
 export function adminApi(store) {
   const db = store.db;
-  const sessions = new Map<string, number>();
-  const failures = new Map<string, { count: number; end: number }>();
-  function setCredentials(name, password) {
-    const salt = randomBytes(16).toString("hex");
-    db.prepare("INSERT OR REPLACE INTO AdminAccount VALUES(1,?,?,?)").run(
-      name,
-      salt,
-      scryptSync(password, salt, 64).toString("hex"),
-    );
-    sessions.clear();
-  }
-  if (db) {
-    db.exec("CREATE TABLE IF NOT EXISTS CatalogueSettings(id INTEGER PRIMARY KEY,content TEXT NOT NULL)");
-    db.exec(
-      "CREATE TABLE IF NOT EXISTS AdminAccount(id INTEGER PRIMARY KEY, username TEXT, salt TEXT, digest TEXT)",
-    );
-    if (
-      !db.prepare("SELECT id FROM AdminAccount").get() &&
-      process.env.ADMIN_USERNAME &&
-      process.env.ADMIN_PASSWORD
-    )
-      setCredentials(process.env.ADMIN_USERNAME, process.env.ADMIN_PASSWORD);
-  }
+  const access = db && accessStore(db);
+  const sales = db && salesStore(store, access);
+  const dashboard = db && dashboardStore(store,access);
+  db?.exec(
+    "CREATE TABLE IF NOT EXISTS CatalogueSettings(id INTEGER PRIMARY KEY,content TEXT NOT NULL)",
+  );
   return (method, path, headers, body, ip) => {
     const token = (headers.get("cookie") || "").match(
       /(?:^|;\s*)nu_admin=([a-f0-9]+)/,
@@ -67,90 +58,81 @@ export function adminApi(store) {
       !headers.get("content-type")?.toLowerCase().startsWith("application/json")
     )
       fail(415, "Send a JSON request.");
-    if (
-      method === "POST" &&
-      ["login", "recover", "credentials"].includes(path)
-    ) {
-      const now = Date.now(),
-        attempt = failures.get(ip);
-      if (attempt && attempt.end > now && attempt.count >= 10)
-        fail(429, "Try again in 15 minutes.");
-      const account = db.prepare("SELECT * FROM AdminAccount").get();
-      const validPassword = () =>
-        account &&
-        typeof body.password === "string" &&
-        timingSafeEqual(
-          Buffer.from(account.digest, "hex"),
-          scryptSync(body.password, account.salt, 64),
-        );
-      const key = process.env.ADMIN_RECOVERY_KEY;
-      const valid =
-        path === "recover"
-          ? key &&
-            typeof body.recovery === "string" &&
-            Buffer.byteLength(key) === Buffer.byteLength(body.recovery) &&
-            timingSafeEqual(Buffer.from(key), Buffer.from(body.recovery))
-          : (path === "login"
-              ? body.username === account?.username
-              : sessions.get(token) > now) && validPassword();
-      if (!valid) {
-        failures.set(
-          ip,
-          attempt && attempt.end > now
-            ? { ...attempt, count: attempt.count + 1 }
-            : { count: 1, end: now + 900000 },
-        );
-        fail(401, "Credentials were not accepted.");
-      }
-      failures.delete(ip);
-      if (path !== "login") {
-        if (
-          typeof body.newUsername !== "string" ||
-          !body.newUsername.trim() ||
-          typeof body.newPassword !== "string" ||
-          body.newPassword.length < 12
-        )
-          fail(
-            400,
-            "Enter a username and a password of at least 12 characters.",
-          );
-        setCredentials(body.newUsername.trim(), body.newPassword);
-        return { adminCookie: "" };
-      }
-      for (const [key, end] of sessions) if (end <= now) sessions.delete(key);
-      const id = randomBytes(32).toString("hex");
-      sessions.set(id, now + 28800000);
-      return { adminCookie: id };
-    }
-    if (!(sessions.get(token) > Date.now())) fail(401, "Sign in to continue.");
-    if(path==='leads'&&method==='GET')return store.leads.list();
-    if(path==='leads'&&method==='PUT')return store.leads.update(body.phone,body.status);
-    if(path==='settings'&&method==='POST')return editChoices(store,body);
-    if(path==='settings'&&method==='GET')return catalogueChoices(db);
+    if (method === "POST" && ["login", "recover", "credentials"].includes(path))
+      return access.authenticate(path, body, token, ip);
+    const user = access.session(token);
+    if (path === "session" && method === "GET") return user;
     if (path === "logout" && method === "POST") {
-      sessions.delete(token);
+      access.logout(token);
       return { adminCookie: "" };
     }
-    if (path === "vehicles" && method === "GET")
+    if (path === "dashboard" && method === "GET") return dashboard.report(user);
+    if (path === "sales") {
+      if (
+        !["leads", "bids", "enquiries"].some((k) =>
+          user.permissions.includes(k),
+        )
+      )
+        fail(403, "Sales access required.");
+      if (method === "GET") return sales.list(user);
+      if (method === "PUT") return sales.save(body, false, user);
+    }
+    if (
+      path === "settings" &&
+      method === "GET" &&
+      (user.admin || user.permissions.includes("inventory"))
+    )
+      return catalogueChoices(db);
+    if (!path.startsWith("vehicles")) {
+      if (!user.admin) fail(403, "Admin access required.");
+      if (path === "directory" && method === "GET") return access.directory();
+      if (["staff", "branches", "roles"].includes(path) && method === "POST")
+        return access.manage(path, body);
+      if (path === "leads" && method === "GET") return store.leads.list();
+      if (path === "bids" && method === "GET") return store.leads.bids();
+      if (path === "enquiries" && method === "GET") return store.enquiries();
+      if (path === "leads" && method === "PUT")
+        return sales.save(body, true, user);
+      if (path === "settings" && method === "POST")
+        return editChoices(store, body);
+      fail(404, "Route not found.");
+    }
+    requireGrant(user, "inventory");
+    if (path === "vehicles" && method === "GET") {
+      const items = store.list().filter((c) => allowed(user, branchOf(c)));
       return {
-        items: store.list(),
-        photos: db
-          .prepare(
-            "SELECT coalesce(sum(json_array_length(content,'$.gallery')),0) AS n FROM VehicleDetail",
-          )
-          .get().n,
-        enquiries: db.prepare("SELECT count(*) AS n FROM VehicleEnquiry").get()
-          .n,
+        items,
+        photos: items.reduce(
+          (sum, c) => sum + (store.detail(c.id)?.gallery?.length || 0),
+          0,
+        ),
+        enquiries: user.admin
+          ? db.prepare("SELECT count(*) AS n FROM VehicleEnquiry").get().n
+          : null,
       };
+    }
     const id = path.match(/^vehicles\/([\w-]+)$/)?.[1];
-    if (id && !store.get(id)) fail(404, "Vehicle not found.");
+    const previous = id && store.get(id);
+    if (id && !previous) fail(404, "Vehicle not found.");
+    if (previous) checkBranch(user, branchOf(previous));
+    const reserved =
+      id &&
+      db
+        .prepare(
+          "SELECT 1 FROM Reservation WHERE vehicleId=? AND state='Booked'",
+        )
+        .get(id);
     if (id && method === "GET")
       return { vehicle: store.get(id), detail: store.detail(id) };
     if (id && method === "DELETE") {
+      requireGrant(user, "remove");
+      if (reserved)
+        fail(409, "Cancel the booking before deleting this vehicle.");
       db.exec("BEGIN");
       try {
         db.prepare("DELETE FROM wishlist WHERE vehicle=?").run(id);
         db.prepare("DELETE FROM Vehicle WHERE id=?").run(id);
+        dashboard.record(user,previous,"removed");
         db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");
@@ -172,7 +154,35 @@ export function adminApi(store) {
         (id && id !== v.id)
       )
         fail(400, "Check the vehicle fields, ID and owner number.");
-      validateChoices(v,id&&store.get(id),catalogueChoices(db));
+      if (
+        v.biddingAmount !== undefined &&
+        (!Number.isSafeInteger(v.biddingAmount) || v.biddingAmount <= 0)
+      )
+        fail(
+          400,
+          "Enter a positive bidding amount in whole rupees or leave it blank.",
+        );
+      requireGrant(user, id ? "edit" : "add");
+      const target = branchOf(v);
+      if (!user.branches.some((b) => b.id === target && b.active))
+        fail(403, "Choose an active branch in your assignment.");
+      if (previous && branchOf(previous) !== target)
+        requireGrant(user, "transfer");
+      if (previous && previous.price !== v.price) requireGrant(user, "price");
+      if (previous?.biddingAmount !== v.biddingAmount)
+        requireGrant(user, "offer");
+      if (
+        (previous?.status ?? "In stock") !== v.status ||
+        !!previous?.waitlist !== !!v.waitlist
+      )
+        requireGrant(user, "stock");
+      if (reserved && (v.status !== "Booked" || branchOf(previous) !== target))
+        fail(409, "This vehicle has an active booking. Update it from CRM.");
+      if (previous?.status === "Booked" && v.status !== "Booked" && !user.admin)
+        fail(403, "Only Admin can release booked stock.");
+      if (!user.admin && v.status === "Booked" && previous?.status !== "Booked")
+        fail(403, "Confirm a booking in CRM.");
+      validateChoices(v, previous, catalogueChoices(db));
       if (!d || typeof d !== "object" || Array.isArray(d))
         fail(400, "Invalid vehicle details.");
       const mapping = ["overview", "specs", "checks"];
@@ -212,6 +222,7 @@ export function adminApi(store) {
           v.id,
           JSON.stringify(d),
         );
+        dashboard.record(user,v,id?"edited":"added");
         db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");

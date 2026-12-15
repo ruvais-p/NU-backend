@@ -4,9 +4,22 @@ import { ApiError } from './auth.ts';
 import {matches,groups,topBrands,otherBrands,years,distances,transmissions,guides} from './inventory.ts';
 import type { IncomingMessage,ServerResponse } from 'node:http';
 
+function customerToken(headers: Headers) {
+ const cookie=headers.get('cookie')?.split(';').map(v=>v.trim()).find(v=>v.startsWith('nu_session='))?.slice(11);
+ return headers.get('authorization')?.replace(/^Bearer /,'')||cookie||'';
+}
+
+function customerName(value: unknown) {
+ const name=typeof value==='string'?value.trim():'';
+ if(!name||name.length>100)throw new ApiError(400,'Enter your name (up to 100 characters).');
+ return name;
+}
+
 export function createApi(store,auth) {
  const admin=adminApi(store);
- const media=(car)=>({...car,imageUrl:(process.env.PUBLIC_WEB_ORIGIN||'http://localhost:3000').replace(/\/$/,'')+'/assets/images/test_car.avif'});
+ const profile=(phone:string)=>({phone,name:store.leads.name(phone)});
+ const requestName=(phone:string,value:unknown)=>customerName(value===undefined?store.leads.name(phone):value);
+ const media=({branchId,...car})=>({...car,imageUrl:(process.env.PUBLIC_WEB_ORIGIN||'http://localhost:3000').replace(/\/$/,'')+'/assets/images/test_car.avif'});
  return async function dispatch(method:string,url:URL,headers:Headers,body:Record<string,unknown>,ip:string) {
    const path=url.pathname, params=url.searchParams;
    if(path.startsWith('/api/v1/admin/'))return admin(method,path.slice(14),headers,body,ip);
@@ -38,26 +51,50 @@ export function createApi(store,auth) {
    if(method==='POST'&&enquiry){
      const car=await store.get(enquiry[1]);
      if(!car)throw new ApiError(404,'Vehicle not found.');
-     if(typeof body.phone!=='string'||!/^\d{10}$/.test(body.phone)||!['Booking','Test drive','Loan eligibility'].includes(String(body.kind)))throw new ApiError(400,'Enter a valid request and 10-digit mobile number.');
-     if(body.kind!=='Loan eligibility'&&car.status!=='In stock')throw new ApiError(409,'Car unavailable.');
-     await store.enquire(car.id,body.kind,body.phone);
+     if(body.kind==='Loan eligibility'){
+       if(typeof body.phone!=='string'||!/^\d{10}$/.test(body.phone))throw new ApiError(400,'Enter a 10-digit mobile number.');
+       await store.enquire(car.id,body.kind,body.phone);
+     }else if(body.kind==='Booking'||body.kind==='Test drive'){
+       const phone=auth.requireUser(customerToken(headers));
+       if(car.status!=='In stock')throw new ApiError(409,'Car unavailable.');
+       const name=requestName(phone,body.name);
+       await store.enquire(car.id,body.kind,phone,name);
+       store.leads.rememberName(phone,name);
+     }else throw new ApiError(400,'Choose a valid enquiry type.');
      return {received:true};
    }
    if(method==='POST'&&path==='/api/v1/auth/otp/request'){auth.request(body.phone,ip);return {sent:true};}
    if(method==='POST'&&path==='/api/v1/auth/otp/verify'){
      const session=auth.verify(body.phone,body.code);
-     store.leads.verified(auth.requireUser(session.token));
-     return session;
+     const phone=auth.requireUser(session.token);
+     store.leads.verified(phone);
+     return {...session,...profile(phone)};
    }
-   if(path==='/api/v1/me/wishlist'||path.startsWith('/api/v1/me/wishlist/')){
-     const cookie=headers.get('cookie')?.split(';').map(v=>v.trim()).find(v=>v.startsWith('nu_session='))?.slice(11);
-     const credential=headers.get('authorization')?.replace(/^Bearer /,'')||cookie||'';
+   if(path.startsWith('/api/v1/me/')){
+     const credential=customerToken(headers);
      if(method==='GET'&&path==='/api/v1/me/wishlist'){
-       if(!credential)return {items:[]};
+       if(!credential)return {signedIn:false,items:[]};
        const phone=auth.requireUser(credential);
-       return {items:(await store.saved(phone)).map(media)};
+       return {signedIn:true,items:(await store.saved(phone)).map(media)};
      }
      const phone=auth.requireUser(credential);
+     if(method==='GET'&&path==='/api/v1/me/session')return profile(phone);
+     if(method==='GET'&&path==='/api/v1/me/account'){
+       const bookings=store.bookings(phone).map(({car,requestedAt})=>({car:media(car),requestedAt}));
+       return {signedIn:true,account:{...profile(phone),bookings},items:(await store.saved(phone)).map(media)};
+     }
+     const bid=path.match(/^\/api\/v1\/me\/bids\/([\w-]+)$/);
+     if(method==='POST'&&bid){
+       const name=requestName(phone,body.name);
+       const car=store.get(bid[1]);
+       if(!car)throw new ApiError(404,'Vehicle not found.');
+       if(car.status!=="In stock")throw new ApiError(409,"Car unavailable.");
+       if(!car.biddingAmount||body.amount!==car.biddingAmount)
+         throw new ApiError(409,'Bidding has changed for this car. Refresh the page for the latest offer.');
+       store.leads.bid(phone,name,car);
+       store.leads.rememberName(phone,name);
+       return {received:true};
+     }
      const id=path.match(/^\/api\/v1\/me\/wishlist\/([\w-]+)$/)?.[1];
      if(id&&(method==='PUT'||method==='DELETE')){
        if(!await store.get(id))throw new ApiError(404,'Vehicle not found.');
