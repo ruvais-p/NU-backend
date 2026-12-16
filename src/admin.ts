@@ -208,10 +208,12 @@ export function adminApi(store) {
       (id && method === "PUT")
     ) {
       const { vehicle, detail: d } = body;
-      const v =
-        previous && body.sharedValues && vehicle
-          ? mergeShared(previous, vehicle, body.sharedValues)
-          : vehicle;
+      // Shared inventory fields are owned by the data punching sheet. Ignore
+      // values from an older editor payload, even when they include those keys.
+      const v = previous && vehicle
+        ? { ...mergeShared(previous, vehicle, Object.fromEntries(shared.map((key) => [key, vehicle[key]]))),
+            ...Object.fromEntries(shared.map((key) => [key, previous[key]])) }
+        : vehicle;
       if (
         !shape(v, cars[0]) ||
         !/^[-\w]{1,100}$/.test(v.id) ||

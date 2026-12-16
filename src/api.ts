@@ -17,15 +17,44 @@ function customerName(value: unknown) {
 
 export function createApi(store,auth) {
  const admin=adminApi(store);
+ const firstGalleryPhoto=(detail)=>{
+   const src=detail?.gallery?.[0]?.src;
+   return typeof src==='string' ? src.trim() || null : null;
+ };
  const profile=(phone:string)=>({phone,name:store.leads.name(phone)});
  const requestName=(phone:string,value:unknown)=>customerName(value===undefined?store.leads.name(phone):value);
- const media=(car)=>({...Object.fromEntries(
+ const media=(car,detail=store.detail(car.id))=>({...Object.fromEntries(
      "id make model variant year price km fuel bodyType gear color rto seats city owner status waitlist family equipment biddingAmount".split(" ").filter(k=>Object.hasOwn(car,k)).map(k=>[k,car[k]])
-   ),imageUrl:(process.env.PUBLIC_WEB_ORIGIN||'http://localhost:3000').replace(/\/$/,'')+'/assets/images/test_car.avif'});
+   ),imageUrl:firstGalleryPhoto(detail)||''});
  return async function dispatch(method:string,url:URL,headers:Headers,body:Record<string,unknown>,ip:string) {
    const path=url.pathname, params=url.searchParams;
    if(path.startsWith('/api/v1/admin/'))return admin(method,path.slice(14),headers,body,ip);
    if(!path.startsWith('/api/v1/'))throw new ApiError(404,'Route not found.');
+   if(method==='GET'&&path==='/api/v1/featured-vehicles'){
+     const fields=['id','year','make','model','variant','price','km','fuel','gear','rto','city','status','biddingAmount'];
+     return {items:store.list()
+       .filter(car=>car.status==='In stock')
+       .slice(0,4)
+       .map(car=>{
+         const item=Object.fromEntries(fields.filter(key=>Object.hasOwn(car,key)).map(key=>[key,car[key]]));
+         const image=firstGalleryPhoto(store.detail(car.id));
+         if(image)item.imageUrl=image;
+         return item;
+       })};
+   }
+   if(method==='GET'&&path==='/api/v1/vehicle-types'){
+     const types=["Sedan","Hatchback","SUV","MUV"];
+     const available=store.list().filter(car=>car.status==='In stock');
+     return {items:types.map(type=>({
+       type,
+       count:available.filter(car=>car.bodyType===type).length,
+       cars:available.filter(car=>car.bodyType===type).slice(0,4).map(car=>({
+         id:car.id,year:car.year,make:car.make,model:car.model,
+         variant:car.variant,price:car.price,km:car.km,
+         imageUrl:firstGalleryPhoto(store.detail(car.id)),
+       })),
+     }))};
+   }
    if(method==='GET'&&path==='/api/v1/vehicles'){
      for(const k of ['minPrice','maxPrice','year','maxKm','page','limit']){
        if(params.has(k)&&(!/^\d+$/.test(params.get(k)!)||!Number.isSafeInteger(Number(params.get(k)))))throw new ApiError(400,'Invalid '+k);
@@ -38,7 +67,13 @@ export function createApi(store,auth) {
      const sorters={'price-asc':(a,b)=>a.price-b.price,'price-desc':(a,b)=>b.price-a.price,km:(a,b)=>a.km-b.km,year:(a,b)=>b.year-a.year};
      if(order&&!Object.hasOwn(sorters,order))throw new ApiError(400,'Invalid sort order.');
      if(order)items.sort((a,b)=>sorters[order](a,b)||a.id.localeCompare(b.id));
-     return {items:items.slice((page-1)*limit,page*limit).map(c=>({...media(c),...Object.fromEntries(['originalPrice','hub','token','reasons','assured'].filter(k=>store.detail(c.id)[k]!==undefined).map(k=>[k,store.detail(c.id)[k]]))})),total:items.length,page,limit};
+     const cards=items.slice((page-1)*limit,page*limit).map(car=>{
+       const detail=store.detail(car.id);
+       const extras=Object.fromEntries(['originalPrice','hub','token','reasons','assured']
+         .filter(key=>detail[key]!==undefined).map(key=>[key,detail[key]]));
+       return {...media(car,detail),...extras};
+     });
+     return {items:cards,total:items.length,page,limit};
    }
    if(method==='GET'&&path==='/api/v1/vehicle-filters'){
      const cars=await store.list('');
@@ -48,7 +83,7 @@ export function createApi(store,auth) {
        models:settings.models};
    }
    const detail=path.match(/^\/api\/v1\/vehicles\/([\w-]+)$/);
-   if(method==='GET'&&detail){const c=await store.get(detail[1]);if(!c)throw new ApiError(404,'Vehicle not found.');return {...media(c),detail:await store.detail(c.id),similar:(await store.list('')).filter(other=>other.id!==c.id&&other.bodyType===c.bodyType).sort((a,b)=>Math.abs(a.price-c.price)-Math.abs(b.price-c.price)).slice(0,3).map(media)};}
+   if(method==='GET'&&detail){const c=await store.get(detail[1]);if(!c)throw new ApiError(404,'Vehicle not found.');return {...media(c),detail:await store.detail(c.id),similar:(await store.list('')).filter(other=>other.id!==c.id&&other.bodyType===c.bodyType).sort((a,b)=>Math.abs(a.price-c.price)-Math.abs(b.price-c.price)).slice(0,3).map(car=>media(car))};}
    const enquiry=path.match(/^\/api\/v1\/vehicles\/([\w-]+)\/enquiries$/);
    if(method==='POST'&&enquiry){
      const car=await store.get(enquiry[1]);
@@ -77,13 +112,13 @@ export function createApi(store,auth) {
      if(method==='GET'&&path==='/api/v1/me/wishlist'){
        if(!credential)return {signedIn:false,items:[]};
        const phone=auth.requireUser(credential);
-       return {signedIn:true,items:(await store.saved(phone)).map(media)};
+       return {signedIn:true,items:(await store.saved(phone)).map(car=>media(car))};
      }
      const phone=auth.requireUser(credential);
      if(method==='GET'&&path==='/api/v1/me/session')return profile(phone);
      if(method==='GET'&&path==='/api/v1/me/account'){
        const bookings=store.bookings(phone).map(({car,requestedAt})=>({car:media(car),requestedAt}));
-       return {signedIn:true,account:{...profile(phone),bookings},items:(await store.saved(phone)).map(media)};
+       return {signedIn:true,account:{...profile(phone),bookings},items:(await store.saved(phone)).map(car=>media(car))};
      }
      const bid=path.match(/^\/api\/v1\/me\/bids\/([\w-]+)$/);
      if(method==='POST'&&bid){

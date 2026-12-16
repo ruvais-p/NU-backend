@@ -30,6 +30,18 @@ test('public filters, pricing, sorting, paging and detail identity',async()=>{
  assert.equal((await request('GET','/vehicles/missing')).statusCode,404);
  assert.ok((await request('GET','/vehicle-filters')).data.models.Hyundai.includes('Creta'));
 });
+test('featured vehicles returns four newest available cards with only card fields and optional images', async () => {
+ const store=demoStore(':memory:');
+ try {
+  const dispatch=createApi(store,authService('featured-test'));
+  const response=await dispatch('GET',new URL('https://local/api/v1/featured-vehicles'),new Headers(),{},'test');
+  assert.deepEqual(response.items.map(car=>car.id),store.list().filter(car=>car.status==='In stock').slice(0,4).map(car=>car.id));
+  assert.equal(response.items.length,4);
+  assert.ok(response.items.every(car=>car.status==='In stock'));
+  assert.ok(response.items.every(car=>Object.keys(car).every(key=>['id','year','make','model','variant','price','km','fuel','gear','rto','city','status','biddingAmount','imageUrl'].includes(key))));
+  assert.equal(response.items[0].imageUrl,store.detail(response.items[0].id).gallery[0].src);
+ } finally {store.db.close();}
+});
 test('saving requires verification, retries are idempotent and accounts are isolated',async()=>{
  const {request,code}=fixture();
  const path='/me/wishlist/nu-demo-1';
