@@ -2,19 +2,19 @@ import {leadStore,vehicleTitle} from './leads.ts';
 import {DatabaseSync} from 'node:sqlite';
 import {cretaDetail} from './detail.ts';
 import {cars} from './inventory.ts';
-export function demoStore(path:string) {
+export function demoStore(path:string, seedInventory=true) {
  const db=new DatabaseSync(path);
  {
    const tables=db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='Vehicle'").get();
    if(!tables)db.exec('CREATE TABLE Vehicle(id TEXT PRIMARY KEY, record TEXT NOT NULL)');
    const seed=db.prepare('INSERT INTO Vehicle(id,record) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record');
-   if(!tables)for(const car of cars)seed.run(car.id,JSON.stringify(car));
+   if(seedInventory&&!tables)for(const car of cars)seed.run(car.id,JSON.stringify(car));
  }
  db.exec('CREATE TABLE IF NOT EXISTS wishlist(phone TEXT, vehicle TEXT, PRIMARY KEY(phone,vehicle))');
  db.exec('PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS VehicleDetail(vehicleId TEXT PRIMARY KEY REFERENCES Vehicle(id) ON DELETE CASCADE, content TEXT NOT NULL); CREATE TABLE IF NOT EXISTS VehicleEnquiry(vehicleId TEXT REFERENCES Vehicle(id) ON DELETE CASCADE, kind TEXT, phone TEXT, createdAt TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(vehicleId,kind,phone))');
  if(!db.prepare("SELECT 1 FROM pragma_table_info('VehicleEnquiry') WHERE name='name'").get())
    db.exec('ALTER TABLE VehicleEnquiry ADD COLUMN name TEXT');
- if(db.prepare('SELECT id FROM Vehicle WHERE id=?').get('nu-demo-1'))db.prepare('INSERT OR IGNORE INTO VehicleDetail VALUES(?,?)').run('nu-demo-1',JSON.stringify(cretaDetail));
+ if(seedInventory&&db.prepare('SELECT id FROM Vehicle WHERE id=?').get('nu-demo-1'))db.prepare('INSERT OR IGNORE INTO VehicleDetail VALUES(?,?)').run('nu-demo-1',JSON.stringify(cretaDetail));
  return {
    detail(id:string){const row=db.prepare('SELECT content FROM VehicleDetail WHERE vehicleId=?').get(id);return row?JSON.parse(row.content):{};},
    enquire(id:string,kind:string,phone:string,name:string|null=null){

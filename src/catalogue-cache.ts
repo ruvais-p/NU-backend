@@ -1,0 +1,63 @@
+import {createHash} from 'node:crypto';
+import type {DatabaseSync} from 'node:sqlite';
+import Redis from 'ioredis';
+import type {createApi} from './api.ts';
+
+const publicCatalogue = /^\/api\/v1\/(?:vehicles(?:\/[\w-]+)?|vehicle-filters|vehicle-types|featured-vehicles)$/;
+const ttlSeconds = 60;
+
+export function connectRedis(url: string) {
+  const redis = new Redis(url, {
+    connectTimeout: 1000,
+    commandTimeout: 250,
+    enableOfflineQueue: false,
+    autoResendUnfulfilledCommands: false,
+    maxRetriesPerRequest: 0,
+  });
+  let unavailable = false;
+  redis.on('error', () => {
+    if (!unavailable) console.warn('Redis cache unavailable. Serving catalogue reads from SQLite.');
+    unavailable = true;
+  });
+  redis.on('ready', () => { unavailable = false; });
+  return redis;
+}
+
+export function cacheCatalogue(dispatch: ReturnType<typeof createApi>, db: DatabaseSync, redis: Pick<Redis, 'get' | 'set' | 'status'>) {
+  // Rotate the key namespace in the same transaction as each catalogue change.
+  // A late cache fill or a Redis outage during a write cannot revive old values.
+  db.exec(`CREATE TABLE IF NOT EXISTS CatalogueCacheVersion (
+    id INTEGER PRIMARY KEY CHECK (id = 1), version TEXT NOT NULL
+  );
+  INSERT OR IGNORE INTO CatalogueCacheVersion VALUES (1, hex(randomblob(16)))`);
+  for (const table of ['Vehicle', 'VehicleDetail', 'CatalogueSettings']) {
+    for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS cache_${table}_${event} AFTER ${event} ON ${table}
+        BEGIN UPDATE CatalogueCacheVersion SET version = hex(randomblob(16)) WHERE id = 1; END`);
+    }
+  }
+  const version = db.prepare('SELECT version FROM CatalogueCacheVersion WHERE id = 1');
+  return async (...args: Parameters<typeof dispatch>) => {
+    const [method, url] = args;
+    if (method !== 'GET' || !publicCatalogue.test(url.pathname) || redis.status !== 'ready') {
+      return dispatch(...args);
+    }
+    const params = new URLSearchParams(url.searchParams);
+    params.sort();
+    const hash = createHash('sha256').update(url.pathname + '?' + params.toString()).digest('hex');
+    const key = `nu:catalogue:v1:${version.get()!.version}:${hash}`;
+    try {
+      const cached = await redis.get(key);
+      if (cached !== null) return JSON.parse(cached);
+    } catch {
+      return dispatch(...args);
+    }
+    const result = await dispatch(...args);
+    try {
+      await redis.set(key, JSON.stringify(result), 'EX', ttlSeconds);
+    } catch {
+      // The catalogue response is still valid if Redis drops the write.
+    }
+    return result;
+  };
+}
