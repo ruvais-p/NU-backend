@@ -20,6 +20,13 @@ export function demoStore(path:string, seedInventory=true) {
 
 export function catalogueStore(db) {
  return {
+   detailsFor(cars) {
+     const ids = cars.map(car => car.id);
+     if (!ids.length) return new Map();
+     const placeholders = ids.map(() => '?').join(',');
+     const rows = db.prepare(`SELECT vehicleId, content FROM VehicleDetail WHERE vehicleId IN (${placeholders})`).all(...ids);
+     return new Map(rows.map(row => [row.vehicleId, JSON.parse(row.content)]));
+   },
    detail(id:string){const row=db.prepare('SELECT content FROM VehicleDetail WHERE vehicleId=?').get(id);return row?JSON.parse(row.content):{};},
    enquire(id:string,kind:string,phone:string,name:string|null=null){
      db.prepare('INSERT INTO VehicleEnquiry(vehicleId,kind,phone,name) VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(id,kind,phone,name);
