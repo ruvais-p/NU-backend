@@ -162,7 +162,7 @@ export function salesStore(store, access) {
   const key = randomBytes(32);
   const publicId = (id) => createHmac("sha256", key).update(id).digest("hex");
   const db = store.db;
-  db.exec(`CREATE TABLE IF NOT EXISTS SalesActivity (
+  if (!db?.postgres) db.exec(`CREATE TABLE IF NOT EXISTS SalesActivity (
     recordId TEXT NOT NULL, revision INTEGER NOT NULL, at TEXT NOT NULL,
     actor TEXT NOT NULL, channel TEXT NOT NULL, outcome TEXT NOT NULL,
     comment TEXT NOT NULL, changes TEXT NOT NULL,

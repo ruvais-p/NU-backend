@@ -7,7 +7,8 @@ const indiaDay = (time: number) =>
 
 export function dashboardStore(store, access) {
   const db = store.db;
-  db.exec(`
+  if (db.postgres) db.prepare("INSERT INTO InventoryTracking VALUES (1,?) ON CONFLICT DO NOTHING").run(new Date().toISOString());
+  else db.exec(`
     CREATE TABLE IF NOT EXISTS InventoryActivity (
       id INTEGER PRIMARY KEY, at TEXT NOT NULL, staffId TEXT NOT NULL,
       branchId TEXT NOT NULL, vehicleId TEXT NOT NULL, action TEXT NOT NULL

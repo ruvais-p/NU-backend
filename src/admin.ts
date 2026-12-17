@@ -61,7 +61,7 @@ export function adminApi(store) {
   const access = db && accessStore(db);
   const sales = db && salesStore(store, access);
   const dashboard = db && dashboardStore(store, access);
-  db?.exec(
+  if (!db?.postgres) db?.exec(
     "CREATE TABLE IF NOT EXISTS CatalogueSettings(id INTEGER PRIMARY KEY,content TEXT NOT NULL)",
   );
   const register = db && registerStore(store, access, dashboard);
@@ -288,7 +288,7 @@ export function adminApi(store) {
         db.prepare(
           "INSERT INTO Vehicle VALUES(?,?) ON CONFLICT(id) DO UPDATE SET record=excluded.record",
         ).run(v.id, JSON.stringify(v));
-        db.prepare("INSERT OR REPLACE INTO VehicleDetail VALUES(?,?)").run(
+        db.prepare("INSERT INTO VehicleDetail VALUES(?,?) ON CONFLICT(vehicleId) DO UPDATE SET content=excluded.content").run(
           v.id,
           JSON.stringify(d),
         );

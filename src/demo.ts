@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
 import {existsSync,mkdirSync} from 'node:fs';
+import {postgresStore} from './postgres-store.ts';
 import {demoStore} from './demo-store.ts';
 import {seedDemoBids} from './demo-bids.ts';
 import {localAuth} from './auth.ts';
@@ -9,11 +10,13 @@ try { process.loadEnvFile(new URL('../.env',import.meta.url)); } catch(error) { 
 const production=process.env.NODE_ENV==='production';
 const seedOnly=process.argv.includes('--seed-bids');
 if(production&&seedOnly)throw new Error('Demo bidding data is for local development.');
-mkdirSync('.demo',{recursive:true});
+const databaseUrl=process.env.DATABASE_URL?.trim();
+if(databaseUrl && seedOnly)throw new Error('Demo seeding requires local SQLite.');
+if(!databaseUrl)mkdirSync('.demo',{recursive:true});
 const path='.demo/catalogue.sqlite';
 const fresh=!existsSync(path);
-const store=demoStore(path,!production);
-if(!production&&(fresh||seedOnly))seedDemoBids(store);
+const store=databaseUrl ? postgresStore(databaseUrl) : demoStore(path,!production);
+if(!databaseUrl&&!production&&(fresh||seedOnly))seedDemoBids(store);
 if(seedOnly){
  store.db.close();
  console.log('Demo bidding data ready.');
@@ -25,5 +28,5 @@ if(seedOnly){
  const dispatch=redis ? cacheCatalogue(api,store.db,redis) : api;
  createServer(httpHandler(dispatch))
   .on('close',()=>redis?.disconnect())
-  .listen(port,host,()=>console.log('NU API listening on '+host+':'+port));
+  .listen(port,host,()=>console.log('NU API listening on '+host+':'+port+' using '+(databaseUrl?'PostgreSQL':'SQLite')));
 }

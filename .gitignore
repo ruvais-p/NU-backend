@@ -2,3 +2,5 @@ node_modules/
 dist/
 .demo/
 .env
+.neon
+.env.local

@@ -14,11 +14,15 @@ export function demoStore(path:string, seedInventory=true) {
  db.exec('PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS VehicleDetail(vehicleId TEXT PRIMARY KEY REFERENCES Vehicle(id) ON DELETE CASCADE, content TEXT NOT NULL); CREATE TABLE IF NOT EXISTS VehicleEnquiry(vehicleId TEXT REFERENCES Vehicle(id) ON DELETE CASCADE, kind TEXT, phone TEXT, createdAt TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(vehicleId,kind,phone))');
  if(!db.prepare("SELECT 1 FROM pragma_table_info('VehicleEnquiry') WHERE name='name'").get())
    db.exec('ALTER TABLE VehicleEnquiry ADD COLUMN name TEXT');
- if(seedInventory&&db.prepare('SELECT id FROM Vehicle WHERE id=?').get('nu-demo-1'))db.prepare('INSERT OR IGNORE INTO VehicleDetail VALUES(?,?)').run('nu-demo-1',JSON.stringify(cretaDetail));
+ if(seedInventory&&db.prepare('SELECT id FROM Vehicle WHERE id=?').get('nu-demo-1'))db.prepare('INSERT INTO VehicleDetail VALUES(?,?) ON CONFLICT DO NOTHING').run('nu-demo-1',JSON.stringify(cretaDetail));
+ return catalogueStore(db);
+}
+
+export function catalogueStore(db) {
  return {
    detail(id:string){const row=db.prepare('SELECT content FROM VehicleDetail WHERE vehicleId=?').get(id);return row?JSON.parse(row.content):{};},
    enquire(id:string,kind:string,phone:string,name:string|null=null){
-     db.prepare('INSERT OR IGNORE INTO VehicleEnquiry(vehicleId,kind,phone,name) VALUES(?,?,?,?)').run(id,kind,phone,name);
+     db.prepare('INSERT INTO VehicleEnquiry(vehicleId,kind,phone,name) VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(id,kind,phone,name);
    },
    enquiries(){
      const rows=db.prepare(`SELECT e.vehicleId,e.kind,e.phone,e.name,v.record,
@@ -41,7 +45,7 @@ export function demoStore(path:string, seedInventory=true) {
    },
    saved(phone:string){return db.prepare('SELECT record FROM Vehicle JOIN wishlist ON vehicle=id WHERE phone=?').all(phone).map(row=>JSON.parse(row.record));},
    setSaved(phone:string,id:string,save:boolean){
-     db.prepare(save?'INSERT OR IGNORE INTO wishlist(phone,vehicle) VALUES(?,?)':'DELETE FROM wishlist WHERE phone=? AND vehicle=?').run(phone,id);
+     db.prepare(save?'INSERT INTO wishlist(phone,vehicle) VALUES(?,?) ON CONFLICT DO NOTHING':'DELETE FROM wishlist WHERE phone=? AND vehicle=?').run(phone,id);
    }
  };
 }

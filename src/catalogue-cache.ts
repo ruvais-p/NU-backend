@@ -16,7 +16,7 @@ export function connectRedis(url: string) {
   });
   let unavailable = false;
   redis.on('error', () => {
-    if (!unavailable) console.warn('Redis cache unavailable. Serving catalogue reads from SQLite.');
+    if (!unavailable) console.warn('Redis cache unavailable. Serving catalogue reads from the database.');
     unavailable = true;
   });
   redis.on('ready', () => { unavailable = false; });
@@ -26,14 +26,25 @@ export function connectRedis(url: string) {
 export function cacheCatalogue(dispatch: ReturnType<typeof createApi>, db: DatabaseSync, redis: Pick<Redis, 'get' | 'set' | 'status'>) {
   // Rotate the key namespace in the same transaction as each catalogue change.
   // A late cache fill or a Redis outage during a write cannot revive old values.
-  db.exec(`CREATE TABLE IF NOT EXISTS CatalogueCacheVersion (
-    id INTEGER PRIMARY KEY CHECK (id = 1), version TEXT NOT NULL
-  );
-  INSERT OR IGNORE INTO CatalogueCacheVersion VALUES (1, hex(randomblob(16)))`);
-  for (const table of ['Vehicle', 'VehicleDetail', 'CatalogueSettings']) {
-    for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
-      db.exec(`CREATE TRIGGER IF NOT EXISTS cache_${table}_${event} AFTER ${event} ON ${table}
-        BEGIN UPDATE CatalogueCacheVersion SET version = hex(randomblob(16)) WHERE id = 1; END`);
+  if ('postgres' in db) {
+    db.exec(`CREATE TABLE IF NOT EXISTS "CatalogueCacheVersion" (id integer PRIMARY KEY, version text NOT NULL);
+      INSERT INTO "CatalogueCacheVersion" VALUES(1,gen_random_uuid()::text) ON CONFLICT DO NOTHING;
+      CREATE OR REPLACE FUNCTION nu_catalogue_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN UPDATE "CatalogueCacheVersion" SET version=gen_random_uuid()::text WHERE id=1; RETURN NULL; END $$;`);
+    for (const table of ['Vehicle', 'VehicleDetail', 'CatalogueSettings']) {
+      db.exec(`CREATE OR REPLACE TRIGGER nu_cache_version AFTER INSERT OR UPDATE OR DELETE ON "${table}"
+        FOR EACH STATEMENT EXECUTE FUNCTION nu_catalogue_changed()`);
+    }
+  } else {
+    db.exec(`CREATE TABLE IF NOT EXISTS CatalogueCacheVersion (
+      id INTEGER PRIMARY KEY CHECK (id = 1), version TEXT NOT NULL
+    );
+    INSERT OR IGNORE INTO CatalogueCacheVersion VALUES (1, hex(randomblob(16)))`);
+    for (const table of ['Vehicle', 'VehicleDetail', 'CatalogueSettings']) {
+      for (const event of ['INSERT', 'UPDATE', 'DELETE']) {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS cache_${table}_${event} AFTER ${event} ON ${table}
+          BEGIN UPDATE CatalogueCacheVersion SET version = hex(randomblob(16)) WHERE id = 1; END`);
+      }
     }
   }
   const version = db.prepare('SELECT version FROM CatalogueCacheVersion WHERE id = 1');

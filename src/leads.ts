@@ -21,20 +21,20 @@ export function vehicleTitle(car) {
 }
 
 export function leadStore(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS Lead (
+  if (!db?.postgres) db.exec(`CREATE TABLE IF NOT EXISTS Lead (
     phone TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'New',
     firstVerifiedAt TEXT, lastVerifiedAt TEXT, name TEXT
   )`);
   // Wishlist writes already require a verified session. Historical timestamps were never recorded.
-  db.exec(`INSERT OR IGNORE INTO Lead(phone)
-    SELECT DISTINCT phone FROM wishlist WHERE length(phone)=13 AND phone LIKE '+91%'`);
+  db.prepare(`INSERT INTO Lead(phone)
+    SELECT DISTINCT phone FROM wishlist WHERE length(phone)=13 AND phone LIKE '+91%' ON CONFLICT DO NOTHING`).run();
   // Keep the vehicle and offer as submitted, even after a listing changes or is removed.
-  db.exec(`CREATE TABLE IF NOT EXISTS BidLead (
+  if (!db?.postgres) db.exec(`CREATE TABLE IF NOT EXISTS BidLead (
     phone TEXT NOT NULL, name TEXT NOT NULL, vehicleId TEXT NOT NULL,
     vehicleTitle TEXT NOT NULL, amount INTEGER NOT NULL CHECK(amount > 0),
     createdAt TEXT NOT NULL, PRIMARY KEY(phone, vehicleId, amount)
   )`);
-  if (!db.prepare("SELECT 1 FROM pragma_table_info('Lead') WHERE name='name'").get()) {
+  if (!db.postgres && !db.prepare("SELECT 1 FROM pragma_table_info('Lead') WHERE name='name'").get()) {
     // Keep the latest verified name from requests submitted before this migration.
     db.exec(`BEGIN;
       ALTER TABLE Lead ADD COLUMN name TEXT;

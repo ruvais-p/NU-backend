@@ -22,11 +22,11 @@ const version = (car, info) =>
     .digest("hex");
 export function registerStore(store, access, dashboard) {
   const { db } = store;
-  db.exec(
+  if (!db?.postgres) db.exec(
     "CREATE TABLE IF NOT EXISTS Register(id TEXT PRIMARY KEY,branch TEXT NOT NULL,content TEXT NOT NULL,revision TEXT NOT NULL)",
   );
   const find = db.prepare("SELECT * FROM Register WHERE id=?");
-  const save = db.prepare("INSERT OR REPLACE INTO Register VALUES(?,?,?,?)");
+  const save = db.prepare("INSERT INTO Register VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET branch=excluded.branch,content=excluded.content,revision=excluded.revision");
   function context(user) {
     const can = (k) => user.admin || user.permissions.includes(k);
     const settings = catalogueChoices(db);

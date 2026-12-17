@@ -69,7 +69,7 @@ function secret(password) {
 }
 
 export function accessStore(db) {
-  db.exec(`
+  if (!db?.postgres) db.exec(`
     CREATE TABLE IF NOT EXISTS StaffRole(id TEXT PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE,permissions TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS Branch(id TEXT PRIMARY KEY,code TEXT UNIQUE COLLATE NOCASE,profile TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS Staff(id TEXT PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,name TEXT NOT NULL,
@@ -81,7 +81,7 @@ export function accessStore(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS reservedStock ON Reservation(vehicleId) WHERE state='Booked';
     CREATE UNIQUE INDEX IF NOT EXISTS reservedRecord ON Reservation(recordId) WHERE state='Booked';
   `);
-  const seed = db.prepare("INSERT OR IGNORE INTO StaffRole VALUES(?,?,?)");
+  const seed = db.prepare("INSERT INTO StaffRole VALUES(?,?,?) ON CONFLICT DO NOTHING");
   seed.run(
     "crm",
     "CRM Member",
@@ -106,7 +106,7 @@ export function accessStore(db) {
     "Inventory Manager",
     JSON.stringify(["inventory", "add", "edit", "price", "offer", "stock"]),
   );
-  db.prepare("INSERT OR IGNORE INTO Branch VALUES(?,?,?)").run(
+  db.prepare("INSERT INTO Branch VALUES(?,?,?) ON CONFLICT DO NOTHING").run(
     "main",
     "MAIN",
     JSON.stringify({ name: "Main", active: true }),
@@ -116,7 +116,7 @@ export function accessStore(db) {
   const admin = () => db.prepare("SELECT * FROM AdminAccount WHERE id=1").get();
   function setAdmin(username, password) {
     const salt = randomBytes(16).toString("hex");
-    db.prepare("INSERT OR REPLACE INTO AdminAccount VALUES(1,?,?,?)").run(
+    db.prepare("INSERT INTO AdminAccount VALUES(1,?,?,?) ON CONFLICT(id) DO UPDATE SET username=excluded.username,salt=excluded.salt,digest=excluded.digest").run(
       username,
       salt,
       scryptSync(password, salt, 64).toString("hex"),

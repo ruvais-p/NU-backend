@@ -174,7 +174,7 @@ export function editChoices(store, { group, parent, oldValue, value, action }) {
         c.id,
       );
     }
-    db.prepare("INSERT OR REPLACE INTO CatalogueSettings VALUES(1,?)").run(
+    db.prepare("INSERT INTO CatalogueSettings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET content=excluded.content").run(
       JSON.stringify(settings),
     );
     db.exec("COMMIT");
