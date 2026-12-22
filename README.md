@@ -16,4 +16,30 @@ Create a Docker Web Service from the backend repository. The image listens on `0
 | `ADMIN_RECOVERY_KEY` | A separate random recovery secret |
 | `REDIS_URL` | Optional internal URL of a Render Key Value instance in the same region |
 
-The API creates missing PostgreSQL tables on startup and uses existing rows. For a deployment using SQLite, attach a persistent disk at `/app/.demo`. A fresh production database starts with an empty catalogue. Use `/api/v1/featured-vehicles` as the HTTP health check. Customer phone sign-in requires an SMS integration. The current production API returns HTTP 503 for OTP requests.
+The API creates missing PostgreSQL tables on startup and uses existing rows. For a deployment using SQLite, attach a persistent disk at `/app/.demo`. A fresh production database starts with an empty catalogue. Use `/api/v1/featured-vehicles` as the HTTP health check. Customer phone sign-in sends six-digit WhatsApp codes via DoubleTick. Set these variables in the backend environment:
+
+- `DOUBLETICK_API_KEY` — DoubleTick API key.
+- `DOUBLETICK_FROM` — registered WhatsApp sender in international format.
+- `DOUBLETICK_OTP_TEMPLATE` — approved WhatsApp authentication template with a code in the body and a copy-code button. Set its displayed expiry to five minutes.
+- `DOUBLETICK_OTP_LANGUAGE` — approved template language, default `en`.
+
+Codes expire five minutes after provider acceptance. Pending challenges and rate limits are held in memory, so use one API instance for this flow. Local development without provider configuration prints a demo code.
+
+### DoubleTick customer confirmations and webhook
+
+Configure the four approved WhatsApp templates on the backend. Set `DOUBLETICK_MESSAGE_LANGUAGE` to their approved language (default `en`). All four use the same sender and API key as OTP delivery. An empty template setting disables that confirmation.
+
+| Backend variable | Trigger | Template body placeholders in order |
+| --- | --- | --- |
+| `DOUBLETICK_REGISTRATION_TEMPLATE` | First recorded phone verification | None |
+| `DOUBLETICK_BOOKING_TEMPLATE` | New booking request | Customer name, vehicle title |
+| `DOUBLETICK_TEST_DRIVE_TEMPLATE` | New test-drive request | Customer name, vehicle title |
+| `DOUBLETICK_BID_TEMPLATE` | New bid submission | Customer name, vehicle title, amount in rupees |
+
+Use wording that acknowledges receipt of each request. Staff confirm bookings separately. The API queues confirmations in the same transaction as the customer action. The worker retries submission failures up to eight attempts using the same message ID. Rows with a null due date in `whatsapp_queue` have exhausted retries.
+
+Deploy the backend with `DOUBLETICK_WEBHOOK_SECRET` set to a private random secret. In DoubleTick **Settings → Webhooks → New Webhook**, choose the connected sender and subscribe to every event you want to receive. Configure a JSON POST to `https://YOUR-BACKEND-HOST/api/v1/webhooks/doubletick` with Bearer authentication using that secret. Use the same callback for additional enabled channels. If configuring separate subscriptions for events without a type field, add the custom header `X-DoubleTick-Event` with the subscribed event name.
+
+The receiver stores receipt fingerprints, event types when supplied, message IDs, delivery statuses, and receipt times in `whatsapp_receipts`. Identical retries produce one receipt. Message bodies (which can contain OTPs) are excluded from storage. Check the table after a provider test callback to verify connectivity.
+
+[DoubleTick webhook registration](https://docs.doubletick.io/docs/register-new-webhook)

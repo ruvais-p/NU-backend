@@ -1,3 +1,4 @@
+import {doubleTickNotifications} from './doubletick.ts';
 import {createServer} from 'node:http';
 import {existsSync,mkdirSync} from 'node:fs';
 import {postgresStore} from './postgres-store.ts';
@@ -23,10 +24,20 @@ if(seedOnly){
 }else{
  const port=Number(process.env.PORT||4000);
  const host=process.env.HOST||'127.0.0.1';
- const api=createApi(store,localAuth());
+ const notifications=doubleTickNotifications(store.db);
+ const api=createApi(store,localAuth(),notifications);
+ let flushing=false;
+ const timer=setInterval(async()=>{
+   if(flushing)return;
+   flushing=true;
+   try { await notifications.flush(); }
+   catch { console.error('WhatsApp notification queue unavailable'); }
+   finally { flushing=false; }
+ },2000);
+ timer.unref();
  const redis=process.env.REDIS_URL ? connectRedis(process.env.REDIS_URL) : null;
  const dispatch=redis ? cacheCatalogue(api,store.db,redis,store.publicReads?.cacheVersion) : api;
  createServer(httpHandler(dispatch))
-  .on('close',()=>{redis?.disconnect();store.db.close();})
+  .on('close',()=>{clearInterval(timer);redis?.disconnect();store.db.close();})
   .listen(port,host,()=>console.log('NU API listening on '+host+':'+port+' using '+(databaseUrl?'PostgreSQL':'SQLite')));
 }

@@ -50,6 +50,47 @@ export function postgresStore(connectionString: string) {
     const closeWorker = db.close;
     db.close = () => { closeWorker(); void pool.end(); };
     return {...store, publicReads: {
+      async featured() {
+        const result = await pool.query(`SELECT v.record, d.content #>> '{gallery,0,src}' AS photo
+          FROM "Vehicle" v LEFT JOIN "VehicleDetail" d ON d."vehicleId"=v.id
+          WHERE v.record->>'status'='In stock' ORDER BY v."catalogueOrder" LIMIT 4`);
+        return result.rows;
+      },
+      async bodyTypes(types:string[]) {
+        const result = await pool.query(`WITH ranked AS (
+          SELECT id, record, record->>'bodyType' AS style,
+            count(*) OVER (PARTITION BY record->>'bodyType') AS total,
+            row_number() OVER (PARTITION BY record->>'bodyType' ORDER BY "catalogueOrder") AS position
+          FROM "Vehicle" WHERE record->>'status'='In stock' AND record->>'bodyType'=ANY($1::text[])
+        )
+        SELECT style, total, record, d.content #>> '{gallery,0,src}' AS photo
+        FROM ranked LEFT JOIN "VehicleDetail" d ON d."vehicleId"=ranked.id
+        WHERE position<=4 ORDER BY position`, [types]);
+        return result.rows;
+      },
+      async page(limit:number, offset:number) {
+        const result = await pool.query(`SELECT record, count(*) OVER () AS total
+          FROM "Vehicle" ORDER BY "catalogueOrder" LIMIT $1 OFFSET $2`, [limit,offset]);
+        if (!result.rows.length && offset) {
+          const count = await pool.query('SELECT count(*) AS total FROM "Vehicle"');
+          return {items:[],total:Number(count.rows[0].total)};
+        }
+        return {items:result.rows.map(row=>row.record),total:Number(result.rows[0]?.total ?? 0)};
+      },
+      async filterSummary() {
+        const result = await pool.query(`SELECT max((record->>'price')::numeric) AS price,
+          array_agg(DISTINCT record->>'city') AS cities FROM "Vehicle"`);
+        return {maximum:Number(result.rows[0].price ?? 0), cities:result.rows[0].cities ?? []};
+      },
+      async cardDetails(cars) {
+        if (!cars.length) return new Map();
+        const result = await pool.query(`SELECT "vehicleId",
+          jsonb_build_object('gallery',jsonb_build_array(jsonb_build_object('src',content #> '{gallery,0,src}')),
+            'originalPrice',content->'originalPrice','hub',content->'hub','token',content->'token',
+            'reasons',content->'reasons','assured',content->'assured') AS detail
+          FROM "VehicleDetail" WHERE "vehicleId"=ANY($1::text[])`, [cars.map(car=>car.id)]);
+        return new Map(result.rows.map(row=>[row.vehicleId,row.detail]));
+      },
       async list() {
         const result = await pool.query('SELECT record FROM "Vehicle" ORDER BY "catalogueOrder"');
         return result.rows.map(row => row.record);

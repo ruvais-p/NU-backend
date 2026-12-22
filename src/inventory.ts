@@ -72,7 +72,7 @@ export function matches(c:typeof cars[number], p:URLSearchParams,ownerLabel=grou
  && c.price>=Number(p.get('minPrice')||0) && c.price<=Number(p.get('maxPrice')||Infinity)
  && c.km<=Number(p.get('maxKm')||Infinity) && c.year>=Number(p.get('year')||0)
  && has('gear',c.gear,c.family) && has('fuel',c.fuel) && has('bodyType',c.bodyType) && has('color',c.color)
- && has('rto',c.rto) && has('city',c.city) && has('owner',ownerLabel) && has('seats',seatLabel)
+ && has('rto',c.rto) && has('city',c.city?.trim() ?? '') && has('owner',ownerLabel) && has('seats',seatLabel)
  && has('availability',c.status,...(c.waitlist?['Waitlist open']:[]))
  && [...p.getAll('safety'),...p.getAll('feature')].every(v=>c.equipment.some(e=>slug(e)===v))
  && (p.get('q')||'').toLowerCase().trim().split(/\s+/).every(t=>[c.year,c.make,c.model,c.variant].join(' ').toLowerCase().includes(t));

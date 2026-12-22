@@ -1,7 +1,9 @@
+import {doubleTickNotifications} from './doubletick.ts';
+import {vehicleTitle} from './leads.ts';
 import {catalogueChoices,seatChoice} from './choices.ts';
 import {adminApi} from './admin.ts';
 import { ApiError } from './auth.ts';
-import {matches,groups,topBrands,otherBrands,years,distances,transmissions,guides} from './inventory.ts';
+import {slug,matches,groups,topBrands,otherBrands,years,distances,transmissions,guides} from './inventory.ts';
 import type { IncomingMessage,ServerResponse } from 'node:http';
 
 function customerToken(headers: Headers) {
@@ -15,10 +17,25 @@ function customerName(value: unknown) {
  return name;
 }
 
-export function createApi(store,auth) {
+export function createApi(store,auth, notifications=doubleTickNotifications(store.db)) {
  const admin=adminApi(store);
  const reads=store.publicReads ?? store;
  const choices=()=>store.publicReads ? reads.choices() : catalogueChoices(store.db);
+ async function filterSummary(){
+   if(reads.filterSummary)return reads.filterSummary();
+   const cars=await reads.list('');
+   return {maximum:Math.max(0,...cars.map(car=>car.price)),cities:cars.map(car=>car.city)};
+ }
+ function cityOptions(cities:unknown[]){
+   const bySlug=new Map<string,string>();
+   for(const city of cities){
+     if(typeof city!=='string')continue;
+     const label=city.trim();
+     const key=slug(label);
+     if(key && !bySlug.has(key))bySlug.set(key,label);
+   }
+   return Array.from(bySlug.values()).sort((a,b)=>a.localeCompare(b,'en'));
+ }
  const firstGalleryPhoto=(detail)=>{
    const src=detail?.gallery?.[0]?.src;
    return typeof src==='string' ? src.trim() || null : null;
@@ -30,35 +47,52 @@ export function createApi(store,auth) {
    ),imageUrl:firstGalleryPhoto(detail)||''});
  return async function dispatch(method:string,url:URL,headers:Headers,body:Record<string,unknown>,ip:string) {
    const path=url.pathname, params=url.searchParams;
+   if(method==='POST' && path==='/api/v1/webhooks/doubletick'){
+     if(!notifications.receive(headers,body))throw new ApiError(401,'Webhook authorization required.');
+     return {received:true};
+   }
    if(path.startsWith('/api/v1/admin/'))return admin(method,path.slice(14),headers,body,ip);
    if(!path.startsWith('/api/v1/'))throw new ApiError(404,'Route not found.');
    if(method==='GET'&&path==='/api/v1/featured-vehicles'){
      const fields=['id','year','make','model','variant','price','km','fuel','gear','rto','city','status','biddingAmount'];
-     const featured=(await reads.list()).filter(car=>car.status==='In stock').slice(0,4);
-     const details=await reads.detailsFor(featured);
-     return {items:featured.map(car=>{
+     let rows;
+     if(reads.featured){
+       rows=await reads.featured();
+     } else {
+       const featured=(await reads.list()).filter(car=>car.status==='In stock').slice(0,4);
+       const details=await reads.detailsFor(featured);
+       rows=featured.map(record=>({record,photo:firstGalleryPhoto(details.get(record.id))}));
+     }
+     return {items:rows.map(({record:car,photo})=>{
          const item=Object.fromEntries(fields.filter(key=>Object.hasOwn(car,key)).map(key=>[key,car[key]]));
-         const image=firstGalleryPhoto(details.get(car.id));
+         const image=photo?.trim();
          if(image)item.imageUrl=image;
          return item;
        })};
    }
    if(method==='GET'&&path==='/api/v1/vehicle-types'){
      const types=["Sedan","Hatchback","SUV","MUV"];
-     const available=(await reads.list()).filter(car=>car.status==='In stock');
-     const groups=types.map(type=>{
-       const matches=available.filter(car=>car.bodyType===type);
-       return {type,count:matches.length,cars:matches.slice(0,4)};
-     });
-     const details=await reads.detailsFor(groups.flatMap(group=>group.cars));
-     return {items:groups.map(({type,count,cars})=>({
-       type,count,
-       cars:cars.map(car=>({
+     let rows;
+     if(reads.bodyTypes){
+       rows=await reads.bodyTypes(types);
+     } else {
+       const available=(await reads.list()).filter(car=>car.status==='In stock');
+       const samples=types.flatMap(style=>{
+         const matches=available.filter(car=>car.bodyType===style);
+         return matches.slice(0,4).map(record=>({style,total:matches.length,record}));
+       });
+       const details=await reads.detailsFor(samples.map(row=>row.record));
+       rows=samples.map(row=>({...row,photo:firstGalleryPhoto(details.get(row.record.id))}));
+     }
+     return {items:types.map(type=>{
+       const samples=rows.filter(row=>row.style===type);
+       return {type,count:Number(samples[0]?.total ?? 0),
+       cars:samples.map(({record:car,photo})=>({
          id:car.id,year:car.year,make:car.make,model:car.model,
          variant:car.variant,price:car.price,km:car.km,
-         imageUrl:firstGalleryPhoto(details.get(car.id)),
-       })),
-     }))};
+         imageUrl:photo?.trim() || null,
+       }))};
+     })};
    }
    if(method==='GET'&&path==='/api/v1/vehicles'){
      for(const k of ['minPrice','maxPrice','year','maxKm','page','limit']){
@@ -66,27 +100,37 @@ export function createApi(store,auth) {
      }
      const page=Number(params.get('page')||1),limit=Number(params.get('limit')||24);
      if(page<1||limit<1||limit>100||Number(params.get('minPrice')||0)>Number(params.get('maxPrice')||Infinity))throw new ApiError(400,'Invalid range.');
-     const settings=await choices();
-     const items=(await reads.list(params.get('q')||'')).filter(c=>matches(c,params,settings.owner.find(v=>parseInt(v)===c.owner),seatChoice(c.seats,settings.seats)));
      const order=params.get('sort')||'';
      const sorters={'price-asc':(a,b)=>a.price-b.price,'price-desc':(a,b)=>b.price-a.price,km:(a,b)=>a.km-b.km,year:(a,b)=>b.year-a.year};
      if(order&&!Object.hasOwn(sorters,order))throw new ApiError(400,'Invalid sort order.');
-     if(order)items.sort((a,b)=>sorters[order](a,b)||a.id.localeCompare(b.id));
-     const pageItems=items.slice((page-1)*limit,page*limit);
-     const details=await reads.detailsFor(pageItems);
+     const offset=(page-1)*limit;
+     let pageItems,total;
+     if(reads.page && Number.isSafeInteger(offset) && [...params.keys()].every(key=>key==='limit'||key==='page')){
+       ({items:pageItems,total}=await reads.page(limit,offset));
+     } else {
+       const [settings,cars]=await Promise.all([choices(),reads.list(params.get('q')||'')]);
+       const items=cars.filter(c=>matches(c,params,settings.owner.find(v=>parseInt(v)===c.owner),seatChoice(c.seats,settings.seats)));
+       if(order)items.sort((a,b)=>sorters[order](a,b)||a.id.localeCompare(b.id));
+       pageItems=items.slice(offset,offset+limit);
+       total=items.length;
+     }
+     const details=await (reads.cardDetails ?? reads.detailsFor)(pageItems);
      const cards=pageItems.map(car=>{
        const detail=details.get(car.id)??{};
        const extras=Object.fromEntries(['originalPrice','hub','token','reasons','assured']
-         .filter(key=>detail[key]!==undefined).map(key=>[key,detail[key]]));
+         .filter(key=>detail[key]!=null).map(key=>[key,detail[key]]));
        return {...media(car,detail),...extras};
      });
-     return {items:cards,total:items.length,page,limit};
+     return {items:cards,total,page,limit};
+   }
+   if(method==='GET'&&path==='/api/v1/vehicle-cities'){
+     const {cities}=await filterSummary();
+     return {cities:cityOptions(cities)};
    }
    if(method==='GET'&&path==='/api/v1/vehicle-filters'){
-     const cars=await reads.list('');
-     const settings=await choices();
-     return {groups:Object.fromEntries(Object.entries(groups).map(([k,[label]])=>[k,[label,settings[k]]])),topBrands:settings.topBrands,otherBrands:settings.otherBrands,years,distances,transmissions:settings.transmissions,guides,
-       maxPrice:Math.ceil(Math.max(0,...cars.map(c=>c.price))/100000)*100000,
+     const [settings,{maximum,cities}]=await Promise.all([choices(),filterSummary()]);
+     return {groups:Object.fromEntries(Object.entries(groups).map(([k,[label]])=>[k,[label,k==='city'?cityOptions(cities):settings[k]]])),topBrands:settings.topBrands,otherBrands:settings.otherBrands,years,distances,transmissions:settings.transmissions,guides,
+       maxPrice:Math.ceil(maximum/100000)*100000,
        models:settings.models};
    }
    const detail=path.match(/^\/api\/v1\/vehicles\/([\w-]+)$/);
@@ -110,16 +154,19 @@ export function createApi(store,auth) {
        const phone=auth.requireUser(customerToken(headers));
        if(car.status!=='In stock')throw new ApiError(409,'Car unavailable.');
        const name=requestName(phone,body.name);
-       await store.enquire(car.id,body.kind,phone,name);
-       store.leads.rememberName(phone,name);
+       notifications.record(body.kind==='Booking'?'booking':'test_drive',phone,[name,vehicleTitle(car)],()=>{
+         const added=store.enquire(car.id,body.kind,phone,name);
+         store.leads.rememberName(phone,name);
+         return added;
+       });
      }else throw new ApiError(400,'Choose a valid enquiry type.');
      return {received:true};
    }
-   if(method==='POST'&&path==='/api/v1/auth/otp/request'){auth.request(body.phone,ip);return {sent:true};}
+   if(method==='POST'&&path==='/api/v1/auth/otp/request'){await auth.request(body.phone,ip);return {sent:true};}
    if(method==='POST'&&path==='/api/v1/auth/otp/verify'){
      const session=auth.verify(body.phone,body.code);
      const phone=auth.requireUser(session.token);
-     store.leads.verified(phone);
+     notifications.record('registration',phone,[],()=>store.leads.verified(phone));
      return {...session,...profile(phone)};
    }
    if(path.startsWith('/api/v1/me/')){
@@ -143,8 +190,11 @@ export function createApi(store,auth) {
        if(car.status!=="In stock")throw new ApiError(409,"Car unavailable.");
        if(!car.biddingAmount||body.amount!==car.biddingAmount)
          throw new ApiError(409,'Bidding has changed for this car. Refresh the page for the latest offer.');
-       store.leads.bid(phone,name,car);
-       store.leads.rememberName(phone,name);
+       notifications.record('bid',phone,[name,vehicleTitle(car),String(car.biddingAmount)],()=>{
+         const added=store.leads.bid(phone,name,car);
+         store.leads.rememberName(phone,name);
+         return added;
+       });
        return {received:true};
      }
      const id=path.match(/^\/api\/v1\/me\/wishlist\/([\w-]+)$/)?.[1];
@@ -162,7 +212,7 @@ export function httpHandler(dispatch){
   res.setHeader('Cache-Control','no-store');
   try{
    const chunks=[];let size=0;
-   for await(const chunk of req){size+=chunk.length;if(size>(req.url==="/api/v1/admin/register"?4194304:req.url?.startsWith('/api/v1/admin/vehicles')?262144:8192))throw new ApiError(413,'Request too large.');chunks.push(chunk);}
+   for await(const chunk of req){size+=chunk.length;if(size>(req.url?.split('?')[0]==='/api/v1/webhooks/doubletick'?1048576:req.url==="/api/v1/admin/register"?4194304:req.url?.startsWith('/api/v1/admin/vehicles')?262144:8192))throw new ApiError(413,'Request too large.');chunks.push(chunk);}
    let body={};
    if(size){try{body=JSON.parse(Buffer.concat(chunks).toString());}catch{throw new ApiError(400,'Invalid JSON.');}}
    if(!body||typeof body!=='object'||Array.isArray(body))throw new ApiError(400,'Invalid request body.');

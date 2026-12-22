@@ -84,3 +84,30 @@ test('Redis command failures still return the catalogue response', async t => {
   assert.deepEqual(await get('featured-vehicles'), result);
   assert.ok(result.items.length);
 });
+
+test('25 simultaneous cold requests share one load per inventory version', async t => {
+  const {get, loads, store} = fixture(t);
+  const burst = () => Promise.all(Array.from({length:25}, () => get('vehicles?limit=12')));
+  const first = await burst();
+  assert.equal(loads(), 1);
+  assert.ok(first.every(result=>result.total===first[0].total));
+  const car = first[0].items[0];
+  store.db.prepare("UPDATE Vehicle SET record=json_set(record,'$.price',?) WHERE id=?").run(car.price+1,car.id);
+  const second = await burst();
+  assert.equal(loads(), 2);
+  assert.equal(second[0].items[0].price, car.price+1);
+});
+
+test('header cities and filters follow inventory edits and share city slugs', async t => {
+  const {store,get}=fixture(t);
+  const update=store.db.prepare("UPDATE Vehicle SET record=json_set(record,'$.city',?)");
+  update.run('  New Town  ');
+  assert.deepEqual((await get('vehicle-cities')).cities,['New Town']);
+  assert.deepEqual((await get('vehicle-filters')).groups.city[1],['New Town']);
+  assert.equal((await get('vehicles?city=new-town')).total,store.list().length);
+  update.run('Kochi');
+  assert.deepEqual((await get('vehicle-cities')).cities,['Kochi']);
+  assert.deepEqual((await get('vehicle-filters')).groups.city[1],['Kochi']);
+  update.run('');
+  assert.deepEqual((await get('vehicle-cities')).cities,[]);
+});

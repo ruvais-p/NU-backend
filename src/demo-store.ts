@@ -29,7 +29,7 @@ export function catalogueStore(db) {
    },
    detail(id:string){const row=db.prepare('SELECT content FROM VehicleDetail WHERE vehicleId=?').get(id);return row?JSON.parse(row.content):{};},
    enquire(id:string,kind:string,phone:string,name:string|null=null){
-     db.prepare('INSERT INTO VehicleEnquiry(vehicleId,kind,phone,name) VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(id,kind,phone,name);
+     return db.prepare('INSERT INTO VehicleEnquiry(vehicleId,kind,phone,name) VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(id,kind,phone,name).changes > 0;
    },
    enquiries(){
      const rows=db.prepare(`SELECT e.vehicleId,e.kind,e.phone,e.name,v.record,

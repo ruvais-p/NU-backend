@@ -59,10 +59,10 @@ export function leadStore(db) {
       db.prepare("UPDATE Lead SET name=? WHERE phone=?").run(name, phone);
     },
     bid(phone: string, name: string, car, createdAt = new Date().toISOString()) {
-      db.prepare(
+      return db.prepare(
         `INSERT INTO BidLead(phone,name,vehicleId,vehicleTitle,amount,createdAt)
          VALUES(?,?,?,?,?,?) ON CONFLICT(phone,vehicleId,amount) DO NOTHING`,
-      ).run(phone, name, car.id, vehicleTitle(car), car.biddingAmount, createdAt);
+      ).run(phone, name, car.id, vehicleTitle(car), car.biddingAmount, createdAt).changes > 0;
     },
     bids() {
       return {
@@ -73,10 +73,11 @@ export function leadStore(db) {
     },
     verified(phone: string) {
       const now = new Date().toISOString();
-      db.prepare(
-        `INSERT INTO Lead(phone,firstVerifiedAt,lastVerifiedAt) VALUES(?,?,?)
-        ON CONFLICT(phone) DO UPDATE SET lastVerifiedAt=excluded.lastVerifiedAt`,
-      ).run(phone, now, now);
+      const first = db.prepare(`INSERT INTO Lead(phone,firstVerifiedAt,lastVerifiedAt) VALUES(?,?,?)
+        ON CONFLICT(phone) DO UPDATE SET firstVerifiedAt=excluded.firstVerifiedAt,lastVerifiedAt=excluded.lastVerifiedAt
+        WHERE Lead.lastVerifiedAt IS NULL`).run(phone, now, now).changes > 0;
+      if(!first)db.prepare('UPDATE Lead SET lastVerifiedAt=? WHERE phone=?').run(now,phone);
+      return first;
     },
     list() {
       return {

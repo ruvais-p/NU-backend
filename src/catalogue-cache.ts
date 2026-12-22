@@ -3,7 +3,7 @@ import type {DatabaseSync} from 'node:sqlite';
 import Redis from 'ioredis';
 import type {createApi} from './api.ts';
 
-const publicCatalogue = /^\/api\/v1\/(?:vehicles(?:\/[\w-]+)?|vehicle-filters|vehicle-types|featured-vehicles)$/;
+const publicCatalogue = /^\/api\/v1\/(?:vehicles(?:\/[\w-]+)?|vehicle-cities|vehicle-filters|vehicle-types|featured-vehicles)$/;
 const ttlSeconds = 60;
 
 export function connectRedis(url: string) {
@@ -48,6 +48,7 @@ export function cacheCatalogue(dispatch: ReturnType<typeof createApi>, db: Datab
     }
   }
   const version = db.prepare('SELECT version FROM CatalogueCacheVersion WHERE id = 1');
+  const pending = new Map<string, Promise<unknown>>();
   return async (...args: Parameters<typeof dispatch>) => {
     const [method, url] = args;
     if (method !== 'GET' || !publicCatalogue.test(url.pathname) || redis.status !== 'ready') {
@@ -58,6 +59,18 @@ export function cacheCatalogue(dispatch: ReturnType<typeof createApi>, db: Datab
     const hash = createHash('sha256').update(url.pathname + '?' + params.toString()).digest('hex');
     const currentVersion = readVersion ? await readVersion() : version.get()!.version;
     const key = `nu:catalogue:v1:${currentVersion}:${hash}`;
+    const existing = pending.get(key);
+    if (existing) return existing;
+    const request = load(key, args);
+    pending.set(key, request);
+    try {
+      return await request;
+    } finally {
+      pending.delete(key);
+    }
+  };
+
+  async function load(key:string, args:Parameters<typeof dispatch>) {
     try {
       const cached = await redis.get(key);
       if (cached !== null) return JSON.parse(cached);
