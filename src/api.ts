@@ -17,6 +17,8 @@ function customerName(value: unknown) {
 
 export function createApi(store,auth) {
  const admin=adminApi(store);
+ const reads=store.publicReads ?? store;
+ const choices=()=>store.publicReads ? reads.choices() : catalogueChoices(store.db);
  const firstGalleryPhoto=(detail)=>{
    const src=detail?.gallery?.[0]?.src;
    return typeof src==='string' ? src.trim() || null : null;
@@ -32,8 +34,8 @@ export function createApi(store,auth) {
    if(!path.startsWith('/api/v1/'))throw new ApiError(404,'Route not found.');
    if(method==='GET'&&path==='/api/v1/featured-vehicles'){
      const fields=['id','year','make','model','variant','price','km','fuel','gear','rto','city','status','biddingAmount'];
-     const featured=store.list().filter(car=>car.status==='In stock').slice(0,4);
-     const details=store.detailsFor(featured);
+     const featured=(await reads.list()).filter(car=>car.status==='In stock').slice(0,4);
+     const details=await reads.detailsFor(featured);
      return {items:featured.map(car=>{
          const item=Object.fromEntries(fields.filter(key=>Object.hasOwn(car,key)).map(key=>[key,car[key]]));
          const image=firstGalleryPhoto(details.get(car.id));
@@ -43,12 +45,12 @@ export function createApi(store,auth) {
    }
    if(method==='GET'&&path==='/api/v1/vehicle-types'){
      const types=["Sedan","Hatchback","SUV","MUV"];
-     const available=store.list().filter(car=>car.status==='In stock');
+     const available=(await reads.list()).filter(car=>car.status==='In stock');
      const groups=types.map(type=>{
        const matches=available.filter(car=>car.bodyType===type);
        return {type,count:matches.length,cars:matches.slice(0,4)};
      });
-     const details=store.detailsFor(groups.flatMap(group=>group.cars));
+     const details=await reads.detailsFor(groups.flatMap(group=>group.cars));
      return {items:groups.map(({type,count,cars})=>({
        type,count,
        cars:cars.map(car=>({
@@ -64,14 +66,14 @@ export function createApi(store,auth) {
      }
      const page=Number(params.get('page')||1),limit=Number(params.get('limit')||24);
      if(page<1||limit<1||limit>100||Number(params.get('minPrice')||0)>Number(params.get('maxPrice')||Infinity))throw new ApiError(400,'Invalid range.');
-     const settings=catalogueChoices(store.db);
-     const items=(await store.list(params.get('q')||'')).filter(c=>matches(c,params,settings.owner.find(v=>parseInt(v)===c.owner),seatChoice(c.seats,settings.seats)));
+     const settings=await choices();
+     const items=(await reads.list(params.get('q')||'')).filter(c=>matches(c,params,settings.owner.find(v=>parseInt(v)===c.owner),seatChoice(c.seats,settings.seats)));
      const order=params.get('sort')||'';
      const sorters={'price-asc':(a,b)=>a.price-b.price,'price-desc':(a,b)=>b.price-a.price,km:(a,b)=>a.km-b.km,year:(a,b)=>b.year-a.year};
      if(order&&!Object.hasOwn(sorters,order))throw new ApiError(400,'Invalid sort order.');
      if(order)items.sort((a,b)=>sorters[order](a,b)||a.id.localeCompare(b.id));
      const pageItems=items.slice((page-1)*limit,page*limit);
-     const details=store.detailsFor(pageItems);
+     const details=await reads.detailsFor(pageItems);
      const cards=pageItems.map(car=>{
        const detail=details.get(car.id)??{};
        const extras=Object.fromEntries(['originalPrice','hub','token','reasons','assured']
@@ -81,19 +83,19 @@ export function createApi(store,auth) {
      return {items:cards,total:items.length,page,limit};
    }
    if(method==='GET'&&path==='/api/v1/vehicle-filters'){
-     const cars=await store.list('');
-     const settings=catalogueChoices(store.db);
+     const cars=await reads.list('');
+     const settings=await choices();
      return {groups:Object.fromEntries(Object.entries(groups).map(([k,[label]])=>[k,[label,settings[k]]])),topBrands:settings.topBrands,otherBrands:settings.otherBrands,years,distances,transmissions:settings.transmissions,guides,
        maxPrice:Math.ceil(Math.max(0,...cars.map(c=>c.price))/100000)*100000,
        models:settings.models};
    }
    const detail=path.match(/^\/api\/v1\/vehicles\/([\w-]+)$/);
    if(method==='GET'&&detail){
-     const car=await store.get(detail[1]);
+     const car=await reads.get(detail[1]);
      if(!car)throw new ApiError(404,'Vehicle not found.');
-     const similar=(await store.list('')).filter(other=>other.id!==car.id&&other.bodyType===car.bodyType)
+     const similar=(await reads.list('')).filter(other=>other.id!==car.id&&other.bodyType===car.bodyType)
        .sort((a,b)=>Math.abs(a.price-car.price)-Math.abs(b.price-car.price)).slice(0,3);
-     const details=store.detailsFor([car,...similar]);
+     const details=await reads.detailsFor([car,...similar]);
      const record=details.get(car.id)??{};
      return {...media(car,record),detail:record,similar:similar.map(item=>media(item,details.get(item.id)??{}))};
    }

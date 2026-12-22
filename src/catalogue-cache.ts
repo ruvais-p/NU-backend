@@ -23,7 +23,7 @@ export function connectRedis(url: string) {
   return redis;
 }
 
-export function cacheCatalogue(dispatch: ReturnType<typeof createApi>, db: DatabaseSync, redis: Pick<Redis, 'get' | 'set' | 'status'>) {
+export function cacheCatalogue(dispatch: ReturnType<typeof createApi>, db: DatabaseSync, redis: Pick<Redis, 'get' | 'set' | 'status'>, readVersion?: () => Promise<string>) {
   // Rotate the key namespace in the same transaction as each catalogue change.
   // A late cache fill or a Redis outage during a write cannot revive old values.
   if ('postgres' in db) {
@@ -56,7 +56,8 @@ export function cacheCatalogue(dispatch: ReturnType<typeof createApi>, db: Datab
     const params = new URLSearchParams(url.searchParams);
     params.sort();
     const hash = createHash('sha256').update(url.pathname + '?' + params.toString()).digest('hex');
-    const key = `nu:catalogue:v1:${version.get()!.version}:${hash}`;
+    const currentVersion = readVersion ? await readVersion() : version.get()!.version;
+    const key = `nu:catalogue:v1:${currentVersion}:${hash}`;
     try {
       const cached = await redis.get(key);
       if (cached !== null) return JSON.parse(cached);

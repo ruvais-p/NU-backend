@@ -1,5 +1,7 @@
 import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
+import { Pool } from 'pg';
+import { decodeCatalogueChoices } from './choices.ts';
 import { catalogueStore } from './demo-store.ts';
 
 // The register, permissions and booking code use synchronous transactions.
@@ -41,7 +43,35 @@ export function postgresStore(connectionString: string) {
     query("SELECT pg_advisory_xact_lock(hashtext('nu_application_schema'))");
     query(readFileSync(new URL('../scripts/import-schema.sql', import.meta.url), 'utf8'));
     query('COMMIT');
-    return catalogueStore(db);
+    const store = catalogueStore(db);
+    const pool = new Pool({connectionString, max: 4, connectionTimeoutMillis: 10000,
+      statement_timeout: 30000, application_name: 'nu_catalogue', enableChannelBinding: true});
+    pool.on('error', () => console.error('Idle catalogue database connection lost'));
+    const closeWorker = db.close;
+    db.close = () => { closeWorker(); void pool.end(); };
+    return {...store, publicReads: {
+      async list() {
+        const result = await pool.query('SELECT record FROM "Vehicle" ORDER BY "catalogueOrder"');
+        return result.rows.map(row => row.record);
+      },
+      async get(id: string) {
+        const result = await pool.query('SELECT record FROM "Vehicle" WHERE id=$1', [id]);
+        return result.rows[0]?.record;
+      },
+      async detailsFor(cars) {
+        if (!cars.length) return new Map();
+        const result = await pool.query('SELECT "vehicleId", content FROM "VehicleDetail" WHERE "vehicleId"=ANY($1::text[])', [cars.map(car => car.id)]);
+        return new Map(result.rows.map(row => [row.vehicleId, row.content]));
+      },
+      async choices() {
+        const result = await pool.query('SELECT content FROM "CatalogueSettings" WHERE id=1');
+        return decodeCatalogueChoices(result.rows[0]);
+      },
+      async cacheVersion() {
+        const result = await pool.query('SELECT version FROM "CatalogueCacheVersion" WHERE id=1');
+        return result.rows[0].version;
+      },
+    }};
   } catch (error) {
     db.close();
     throw error;

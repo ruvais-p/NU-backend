@@ -25,8 +25,8 @@ if(seedOnly){
  const host=process.env.HOST||'127.0.0.1';
  const api=createApi(store,localAuth());
  const redis=process.env.REDIS_URL ? connectRedis(process.env.REDIS_URL) : null;
- const dispatch=redis ? cacheCatalogue(api,store.db,redis) : api;
+ const dispatch=redis ? cacheCatalogue(api,store.db,redis,store.publicReads?.cacheVersion) : api;
  createServer(httpHandler(dispatch))
-  .on('close',()=>redis?.disconnect())
+  .on('close',()=>{redis?.disconnect();store.db.close();})
   .listen(port,host,()=>console.log('NU API listening on '+host+':'+port+' using '+(databaseUrl?'PostgreSQL':'SQLite')));
 }
